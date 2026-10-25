@@ -19,5 +19,12 @@
     "key": "copy_manga",
     "version": "1.4.3",
     "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/copy_manga.js"
+  },
+  {
+    "name": "香香腐宅",
+    "fileName": "boylove.js",
+    "key": "boylove",
+    "version": "1.0.0",
+    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/boylove.js"
   }
 ]

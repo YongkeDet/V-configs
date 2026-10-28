@@ -7,3 +7,4 @@
 - [香香腐宅：boylove.cc](https://boylove.cc/)
 - [香香腐宅接口与图片还原参考：Keiyoushi](https://github.com/keiyoushi/extensions-source/tree/main/src/zh/boylove)
 - [香香腐宅页面与接口参考：Aidoku Community](https://github.com/Aidoku-Community/sources/tree/main/sources/zh.boylove)
+- [其余漫画源：venera-app/venera-configs](https://github.com/venera-app/venera-configs)

@@ -7,7 +7,7 @@ class JM extends ComicSource {
     // unique id of the source
     key = "jm"
 
-    version = "1.4.0"
+    version = "1.4.1"
 
     minAppVersion = "1.5.0"
 
@@ -20,14 +20,34 @@ class JM extends ComicSource {
 
     dailyCheckInInProgress = false
 
+    // 刷新域名列表的地址列表
+    static domainServerUrls = [
+        "https://rup4a04-c02.tos-cn-hongkong.bytepluses.com/newsvr-2025.txt",
+        "https://rup4a04-c01.tos-ap-southeast-1.bytepluses.com/newsvr-2025.txt",
+        "https://rup4a04-c03.tos-cn-beijing.bytepluses.com.cn/newsvr-2025.txt",
+    ]
+
+    // 内置线路，刷新域名列表失败或尚未刷新时使用
     static fallbackServers = [
-        "www.cdntwice.org",
-        "www.cdnsha.org",
-        "www.cdnaspa.cc",
-        "www.cdnntr.cc",
-    ];
+        "www.cdngwc.net",
+        "www.cdnutc.cc",
+        "www.cdngwc.club",
+        "www.cdnutc.me",
+    ]
+
+    // 刷新域名列表后写入，为空时使用 fallbackServers
+    static apiDomains = null
+
+    // 额外备用域名（如 jm3_Server 中的扩展线路）
+    static extraApiDomains = []
+
+    // 记录各域名的失败权重，请求异常或章节返回空图片时自动降权并切换其他可用域名
+    static domainFailScores = {}
 
     static imageUrl = "https://cdn-msp.jmapinodeudzn.net"
+
+    // 各图片分流最近一次解析到的域名，用于在设置里显示
+    static imageHosts = {}
 
     static ua = "Mozilla/5.0 (Linux; Android 10; K; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/130.0.0.0 Mobile Safari/537.36"
 
@@ -35,25 +55,84 @@ class JM extends ComicSource {
         return JM.ua;
     }
 
+    get apiDomains() {
+        return JM.apiDomains ?? JM.fallbackServers
+    }
+
     get baseUrl() {
+        let domains = this.apiDomains
         let index = parseInt(this.loadSetting('apiDomain')) - 1
-        return `https://${JM.apiDomains[index]}`
+        if (Number.isNaN(index) || index < 0 || index >= domains.length) {
+            index = 0
+        }
+        return `https://${domains[index]}`
     }
 
     get imageUrl() {
         return JM.imageUrl
     }
 
-    overwriteApiDomains(domains) {
-        if (domains.length != 0) JM.apiDomains = domains
+    overwriteApiDomains(domains, extraDomains = []) {
+        if (Array.isArray(domains) && domains.length !== 0) {
+            JM.apiDomains = domains
+            JM.extraApiDomains = Array.isArray(extraDomains) ? extraDomains : []
+        }
     }
 
     overwriteImgUrl(url) {
-        if (url.length != 0) JM.imageUrl = url
+        if (typeof url === "string" && url.length !== 0) {
+            JM.imageUrl = url
+        }
     }
 
     isNum(str) {
         return /^\d+$/.test(str)
+    }
+
+    getDomainFromUrl(url) {
+        let match = /^https?:\/\/([^/]+)/i.exec(url)
+        return match ? match[1] : null
+    }
+
+    replaceUrlDomain(url, domain) {
+        return url.replace(/^https?:\/\/[^/]+/i, `https://${domain}`)
+    }
+
+    getCandidateDomains(preferredDomain) {
+        let ordered = []
+        let add = (d) => {
+            if (typeof d === "string") {
+                d = d.trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "")
+                if (d.length > 0 && !ordered.includes(d)) {
+                    ordered.push(d)
+                }
+            }
+        }
+        add(preferredDomain)
+        for (let d of this.apiDomains) add(d)
+        for (let d of JM.extraApiDomains) add(d)
+        for (let d of JM.fallbackServers) add(d)
+
+        return ordered
+            .map((domain, idx) => ({
+                domain,
+                idx,
+                score: JM.domainFailScores[domain] ?? 0,
+            }))
+            .sort((a, b) => (a.score - b.score) || (a.idx - b.idx))
+            .map((item) => item.domain)
+    }
+
+    recordDomainFailure(domain, penalty = 2) {
+        if (!domain) return
+        JM.domainFailScores[domain] = (JM.domainFailScores[domain] ?? 0) + penalty
+    }
+
+    recordDomainSuccess(domain) {
+        if (!domain) return
+        if (JM.domainFailScores[domain]) {
+            JM.domainFailScores[domain] = 0
+        }
     }
 
     get baseHeaders() {
@@ -117,8 +196,14 @@ class JM extends ComicSource {
     }
 
     async init() {
-        if (this.loadSetting('refreshDomainsOnStart')) await this.refreshApiDomains(false)
-        this.refreshImgUrl(false)
+        if (this.loadSetting('refreshDomainsOnStart')) {
+            await this.refreshApiDomains(false)
+        }
+        try {
+            await this.refreshImgUrl(false)
+        } catch (error) {
+            // 忽略启动时刷新图床失败，继续使用默认图床
+        }
     }
 
     /**
@@ -126,27 +211,40 @@ class JM extends ComicSource {
      * @param showConfirmDialog {boolean}
      */
     async refreshApiDomains(showConfirmDialog) {
-        let url = "https://rup4a04-c02.tos-cn-hongkong.bytepluses.com/newsvr-2025.txt"
         let domainSecret = "diosfjckwpqpdfjkvnqQjsik"
         let title = ""
         let message = ""
         let servers = []
+        let extraServers = []
         let domains = []
-        let res = null;
-        try {
-            res = await fetch(url, { headers: this.baseHeaders });
-        } catch (error) {
-            res = null;
-        }
-        if (res && res.status === 200) {
-            let data = this.convertData(await res.text(), domainSecret)
-            let json = JSON.parse(data)
-            if (json["Server"]) {
-                title = "Update Success"
-                message = "\n"
-                servers = json["Server"].slice(0, 4)
+
+        for (let url of JM.domainServerUrls) {
+            try {
+                let res = await fetch(url, { headers: this.baseHeaders })
+                if (res && res.status === 200) {
+                    // 源文件开头带 UTF-8 BOM，不去掉会导致 Base64 解码失败
+                    let text = (await res.text()).replace(/^\uFEFF/, "").trim()
+                    let json = JSON.parse(this.convertData(text, domainSecret))
+                    if (Array.isArray(json["Server"]) && json["Server"].length > 0) {
+                        title = "Update Success"
+                        message = "\n"
+                        servers = json["Server"].slice(0, 4)
+                        if (Array.isArray(json["jm3_Server"])) {
+                            for (let item of json["jm3_Server"]) {
+                                let host = Array.isArray(item) ? item[0] : item
+                                if (typeof host === "string" && host.length > 0 && !servers.includes(host) && !extraServers.includes(host)) {
+                                    extraServers.push(host)
+                                }
+                            }
+                        }
+                        break
+                    }
+                }
+            } catch (error) {
+                // 尝试下一个域名列表服务器
             }
         }
+
         if (servers.length === 0) {
             title = "Update Failed"
             message = `Using built-in domains:\n\n`
@@ -168,14 +266,15 @@ class JM extends ComicSource {
                     {
                         text: "Apply",
                         callback: () => {
-                            this.overwriteApiDomains(domains)
-                            this.refreshImgUrl(true)
+                            JM.domainFailScores = {}
+                            this.overwriteApiDomains(domains, extraServers)
+                            this.refreshImgUrl(true).catch(() => {})
                         }
                     }
                 ]
             )
         } else {
-            this.overwriteApiDomains(domains)
+            this.overwriteApiDomains(domains, extraServers)
         }
     }
 
@@ -193,7 +292,20 @@ class JM extends ComicSource {
             if (showMessage) {
                 UI.showMessage(`Image Stream ${index}:\n${setting["img_host"]}`)
             }
+            JM.imageHosts[String(index)] = setting["img_host"].replace(/^https?:\/\//, "")
             this.overwriteImgUrl(setting["img_host"])
+            this._lastImageStream = String(index)
+        }
+    }
+
+    async ensureImageStreamSynced() {
+        let index = String(this.loadSetting('imageStream'))
+        if (this._lastImageStream && this._lastImageStream !== index) {
+            try {
+                await this.refreshImgUrl(false)
+            } catch (error) {
+                // 忽略切换分流刷新失败
+            }
         }
     }
 
@@ -204,15 +316,15 @@ class JM extends ComicSource {
      */
     parseComic(comic) {
         let id = comic.id.toString()
-        let author = comic.author
-        let title = comic.name
+        let author = comic.author ?? ""
+        let title = comic.name ?? ""
         let description = comic.description ?? ""
         let cover = this.getCoverUrl(id)
-        let tags =[]
-        if(comic["category"]["title"]) {
+        let tags = []
+        if (comic["category"] && comic["category"]["title"]) {
             tags.push(comic["category"]["title"])
         }
-        if(comic["category_sub"]["title"]) {
+        if (comic["category_sub"] && comic["category_sub"]["title"]) {
             tags.push(comic["category_sub"]["title"])
         }
         return new Comic({
@@ -231,74 +343,172 @@ class JM extends ComicSource {
      * @param secret {string}
      * @returns {string}
      */
-    convertData(input, secret) {  
+    convertData(input, secret) {
+        if (typeof input !== "string") {
+            throw "Invalid Data"
+        }
+        let cleaned = input.replace(/^\uFEFF/, "").trim()
+        if (cleaned.length === 0) {
+            throw "Invalid Data"
+        }
         let key = Convert.encodeUtf8(Convert.hexEncode(Convert.md5(Convert.encodeUtf8(secret))))
-        let data = Convert.decodeBase64(input)
+        let data = Convert.decodeBase64(cleaned)
+        if (!data) {
+            throw "Invalid Data"
+        }
         let decrypted = Convert.decryptAesEcb(data, key)
+        if (!decrypted) {
+            throw "Invalid Data"
+        }
         let res = Convert.decodeUtf8(decrypted)
+        if (typeof res !== "string" || res.length === 0) {
+            throw "Invalid Data"
+        }
         let start = 0
         while (start < res.length && res[start] !== '{' && res[start] !== '[') {
             start++
         }
         let end = res.length - 1
-        while(end > start && res[end] !== '}' && res[end] !== ']') {
+        while (end > start && res[end] !== '}' && res[end] !== ']') {
             end--
+        }
+        if (start >= res.length || end < start || (res[start] !== '{' && res[start] !== '[')) {
+            throw "Invalid Data"
         }
         return res.substring(start, end + 1)
     }
 
     /**
-     *
+     * 发送带自动线路容灾切换的 API 请求
+     * @param method {'GET' | 'POST'}
      * @param url {string}
+     * @param body {string | null}
+     * @param validator {((text: string) => boolean | {ok: boolean, error?: string, penalty?: number}) | null}
      * @returns {Promise<string>}
      */
-    async get(url) {
-        let time = Math.floor(Date.now() / 1000)
-        let kJmSecret = "185Hcomic3PAPP7R"
-        let res = await Network.get(url, this.getApiHeaders(time))
-        if(res.status !== 200) {
-            if(res.status === 401) {
-                let json = JSON.parse(res.body)
-                let message = json.errorMsg
-                if(message === "請先登入會員" && this.isLogged) {
-                    throw 'Login expired'
+    async requestApi(method, url, body = null, validator = null) {
+        const kJmSecret = "185Hcomic3PAPP7R"
+        let preferredDomain = this.getDomainFromUrl(url)
+        let candidates = preferredDomain ? this.getCandidateDomains(preferredDomain) : [null]
+        let lastError = "Invalid Data"
+
+        for (let domain of candidates) {
+            let targetUrl = domain ? this.replaceUrlDomain(url, domain) : url
+            let time = Math.floor(Date.now() / 1000)
+            let res
+            try {
+                if (method === "POST") {
+                    res = await Network.post(targetUrl, {
+                        ...this.getApiHeaders(time),
+                        "Content-Type": "application/x-www-form-urlencoded"
+                    }, body)
+                } else {
+                    res = await Network.get(targetUrl, this.getApiHeaders(time))
                 }
-                throw message ?? 'Invalid Status Code: ' + res.status
+            } catch (error) {
+                this.recordDomainFailure(domain, 3)
+                lastError = error
+                continue
             }
-            throw 'Invalid Status Code: ' + res.status
+
+            if (res.status !== 200) {
+                if (res.status === 401) {
+                    let message = null
+                    try {
+                        let json = JSON.parse(String(res.body ?? "").replace(/^\uFEFF/, ""))
+                        message = json.errorMsg
+                    } catch (_) {
+                        message = null
+                    }
+                    if (message === "請先登入會員" && this.isLogged) {
+                        throw 'Login expired'
+                    }
+                    throw message ?? ('Invalid Status Code: ' + res.status)
+                }
+                if (res.status >= 500 || res.status === 404 || res.status === 408 || res.status === 429) {
+                    this.recordDomainFailure(domain, 3)
+                    lastError = 'Invalid Status Code: ' + res.status
+                    continue
+                }
+                throw 'Invalid Status Code: ' + res.status
+            }
+
+            let json
+            try {
+                json = JSON.parse(String(res.body ?? "").replace(/^\uFEFF/, ""))
+            } catch (_) {
+                this.recordDomainFailure(domain, 4)
+                lastError = 'Invalid Data'
+                continue
+            }
+
+            let data = json.data
+            if (typeof data !== 'string') {
+                if (method === "GET") {
+                    this.recordDomainFailure(domain, 2)
+                    lastError = 'Invalid Data'
+                    continue
+                }
+                throw 'Invalid Data'
+            }
+
+            let decrypted
+            try {
+                decrypted = this.convertData(data, `${time}${kJmSecret}`)
+            } catch (error) {
+                if (method === "GET") {
+                    this.recordDomainFailure(domain, 3)
+                    lastError = error
+                    continue
+                }
+                throw error
+            }
+
+            if (validator) {
+                let valid = false
+                let customError = null
+                let penalty = 4
+                try {
+                    let check = validator(decrypted)
+                    if (typeof check === "object" && check !== null) {
+                        valid = Boolean(check.ok)
+                        customError = check.error ?? null
+                        if (typeof check.penalty === "number") {
+                            penalty = check.penalty
+                        }
+                    } else {
+                        valid = Boolean(check)
+                    }
+                } catch (error) {
+                    valid = false
+                    customError = error
+                }
+                if (!valid) {
+                    this.recordDomainFailure(domain, penalty)
+                    lastError = customError ?? 'Invalid Data'
+                    continue
+                }
+            }
+
+            this.recordDomainSuccess(domain)
+            return decrypted
         }
-        let json = JSON.parse(res.body)
-        let data = json.data
-        if(typeof data !== 'string') {
-            throw 'Invalid Data'
-        }
-        return this.convertData(data, `${time}${kJmSecret}`)
+
+        throw lastError
+    }
+
+    /**
+     *
+     * @param url {string}
+     * @param validator {Function?}
+     * @returns {Promise<string>}
+     */
+    async get(url, validator = null) {
+        return this.requestApi("GET", url, null, validator)
     }
 
     async post(url, body) {
-        let time = Math.floor(Date.now() / 1000)
-        let kJmSecret = "185Hcomic3PAPP7R"
-        let res = await Network.post(url, {
-            ...this.getApiHeaders(time),
-            "Content-Type": "application/x-www-form-urlencoded"
-        }, body)
-        if(res.status !== 200) {
-            if(res.status === 401) {
-                let json = JSON.parse(res.body)
-                let message = json.errorMsg
-                if(message === "請先登入會員" && this.isLogged) {
-                    throw 'Login expired'
-                }
-                throw message ?? 'Invalid Status Code: ' + res.status
-            }
-            throw 'Invalid Status Code: ' + res.status
-        }
-        let json = JSON.parse(res.body)
-        let data = json.data
-        if(typeof data !== 'string') {
-            throw 'Invalid Data'
-        }
-        return this.convertData(data, `${time}${kJmSecret}`)
+        return this.requestApi("POST", url, body, null)
     }
 
     async dailyCheckIn(isTask = false) {
@@ -350,7 +560,6 @@ class JM extends ComicSource {
          * @returns {Promise<any>}
          */
         login: async (account, pwd) => {
-            let time = Math.floor(Date.now() / 1000)
             let res = await this.post(
                 `${this.baseUrl}/login`,
                 `username=${encodeURIComponent(account)}&password=${encodeURIComponent(pwd)}`
@@ -366,8 +575,9 @@ class JM extends ComicSource {
          * logout function, clear account related data
          */
         logout: () => {
-            for (let url of JM.apiDomains) {
-                Network.deleteCookies(url)
+            for (let domain of this.getCandidateDomains(null)) {
+                Network.deleteCookies(`https://${domain}`)
+                Network.deleteCookies(domain)
             }
         },
 
@@ -394,10 +604,13 @@ class JM extends ComicSource {
              * - for `mixed` type, use param `page` as index. for each index(0-based), return {data: [], maxPage: number?}, data is an array contains Comic[] or {title: string, comics: Comic[], viewMore: string?}
              */
             load: async (page) => {
-                let res = await this.get(`${this.baseUrl}/promote?page=0`)
+                let res = await this.get(`${this.baseUrl}/promote?page=0`, (text) => {
+                    let parsed = JSON.parse(text)
+                    return Array.isArray(parsed) && parsed.length > 0
+                })
                 let result = []
 
-                for(let e of JSON.parse(res)) {
+                for (let e of JSON.parse(res)) {
                     let title = e["title"]
                     let type = e.type
                     let id = e.id.toString()
@@ -407,7 +620,7 @@ class JM extends ComicSource {
                     if (['library', 'novels'].includes(type)) {
                         continue
                     }
-                    let comics = e.content.map((e) => this.parseComic(e))
+                    let comics = (e.content ?? []).map((item) => this.parseComic(item))
                     result.push({
                         title: e.title,
                         comics: comics,
@@ -546,9 +759,9 @@ class JM extends ComicSource {
                 param = encodeURIComponent(param)
                 let res = await this.get(`${this.baseUrl}/categories/filter?o=${options[0]}&c=${param}&page=${page}`)
                 let data = JSON.parse(res)
-                let total = data.total
+                let total = Number(data.total) || 0
                 let maxPage = Math.ceil(total / 80)
-                let comics = data.content.map((e) => this.parseComic(e))
+                let comics = (data.content ?? []).map((e) => this.parseComic(e))
                 return {
                     comics: comics,
                     maxPage: maxPage
@@ -556,7 +769,7 @@ class JM extends ComicSource {
             } else {
                 let res = await this.get(`${this.baseUrl}/week/filter?id=${options[0]}&type=${options[1]}&page=0`)
                 let data = JSON.parse(res)
-                let comics = data.list.map((e) => this.parseComic(e))
+                let comics = (data.list ?? []).map((e) => this.parseComic(e))
                 return {
                     comics: comics,
                     maxPage: 1
@@ -590,7 +803,7 @@ class JM extends ComicSource {
                 let res = await this.get(`${this.baseUrl}/week`)
                 let data = JSON.parse(res)
                 let options = []
-                for (let e of data["categories"]) {
+                for (let e of (data["categories"] ?? [])) {
                     options.push(`${e["id"]}-${e["time"]}`)
                 }
                 return [
@@ -643,14 +856,14 @@ class JM extends ComicSource {
             keyword = encodeURIComponent(keyword)
             keyword = keyword.replace(/%20/g, '+')
             let url = `${this.baseUrl}/search?search_query=${keyword}&o=${options[0]}`
-            if(page > 1) {
+            if (page > 1) {
                 url += `&page=${page}`
             }
             let res = await this.get(url)
             let data = JSON.parse(res)
-            let total = data.total
+            let total = Number(data.total) || 0
             let maxPage = Math.ceil(total / 80)
-            let comics = data.content.map((e) => this.parseComic(e))
+            let comics = (data.content ?? []).map((e) => this.parseComic(e))
             return {
                 comics: comics,
                 maxPage: maxPage
@@ -710,7 +923,7 @@ class JM extends ComicSource {
                 "0": this.translate("All")
             }
             let json = JSON.parse(res)
-            for (let e of json.folder_list) {
+            for (let e of (json.folder_list ?? [])) {
                 folders[e.FID.toString()] = e.name
             }
             return {
@@ -745,9 +958,9 @@ class JM extends ComicSource {
             let order = this.loadSetting('favoriteOrder')
             let res = await this.get(`${this.baseUrl}/favorite?folder_id=${folder}&page=${page}&o=${order}`)
             let json = JSON.parse(res)
-            let total = json.total
+            let total = Number(json.total) || 0
             let maxPage = Math.ceil(total / 20)
-            let comics = json.list.map((e) => this.parseComic(e))
+            let comics = (json.list ?? []).map((e) => this.parseComic(e))
             return {
                 comics: comics,
                 maxPage: maxPage
@@ -764,56 +977,73 @@ class JM extends ComicSource {
          * @returns {Promise<ComicDetails>}
          */
         loadInfo: async (id) => {
+            await this.ensureImageStreamSynced()
             if (id.startsWith('jm')) {
                 id = id.substring(2)
             }
-            let res = await this.get(`${this.baseUrl}/album?id=${id}`);
+            let res = await this.get(`${this.baseUrl}/album?id=${id}`, (text) => {
+                let parsed = JSON.parse(text)
+                return {
+                    ok: parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Boolean(parsed.name || parsed.id),
+                    error: 'Invalid Data',
+                    penalty: 4,
+                }
+            });
             let data = JSON.parse(res)
-            let author = data.author ?? []
-            let works = data.works ?? []
-            let actors = data.actors ?? []
+            let author = Array.isArray(data.author) ? data.author.map(String) : []
+            let works = Array.isArray(data.works) ? data.works.map(String) : []
+            let actors = Array.isArray(data.actors) ? data.actors.map(String) : []
             let chapters = new Map()
-            let series = (data.series ?? []).sort((a, b) => a.sort - b.sort)
-            for(let e of series) {
+            let series = (Array.isArray(data.series) ? data.series : []).sort((a, b) => Number(a.sort) - Number(b.sort))
+            for (let e of series) {
                 let title = e.name ?? ''
                 title = title.trim()
-                if(title.length === 0) {
+                if (title.length === 0) {
                     title = `第${e["sort"]}話`
                 }
-                let id = e.id.toString()
-                chapters.set(id, title)
+                let epId = e.id.toString()
+                chapters.set(epId, title)
             }
-            if(chapters.size === 0) {
+            if (chapters.size === 0) {
                 chapters.set(id, '第1話')
             }
-            let tags = data.tags ?? []
-            let related = data["related_list"].map((e) => new Comic({
+            let tags = Array.isArray(data.tags) ? data.tags.map(String) : []
+            let related = (Array.isArray(data["related_list"]) ? data["related_list"] : []).map((e) => new Comic({
                 id: e.id.toString(),
-                title: e.name,
+                title: e.name ?? "",
                 subtitle: e.author ?? "",
                 cover: this.getCoverUrl(e.id),
                 description: e.description ?? ""
             }))
-            let updateTimeStamp = data["addtime"];
-            let date = new Date(updateTimeStamp * 1000)
-            let updateDate = `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
+            let updateDate = null;
+            if (data["addtime"]) {
+                let updateTimeStamp = Number(data["addtime"]);
+                if (!Number.isNaN(updateTimeStamp) && updateTimeStamp > 0) {
+                    let date = new Date(updateTimeStamp * 1000)
+                    updateDate = `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
+                }
+            }
+            let likesCount = Number(data.likes)
+            if (Number.isNaN(likesCount)) {
+                likesCount = 0
+            }
 
             return new ComicDetails({
-                title: data.name,
+                title: data.name ?? "",
                 cover: this.getCoverUrl(id),
-                description: data.description,
-                likesCount: Number(data.likes),
+                description: data.description ?? "",
+                likesCount: likesCount,
                 chapters: chapters,
                 tags: {
                     "Author": author,
                     "Tag": tags,
                     "Work": works,
                     "Actor": actors,
-                    "View": data.total_views ? [data.total_views] : [],
+                    "View": data.total_views ? [String(data.total_views)] : [],
                 },
                 recommend: related,
-                isFavorite: data.is_favorite ?? false,
-                isLiked: data.liked ?? false,
+                isFavorite: Boolean(data.is_favorite),
+                isLiked: Boolean(data.liked),
                 updateTime: updateDate,
             })
         },
@@ -824,9 +1054,25 @@ class JM extends ComicSource {
          * @returns {Promise<{images: string[]}>}
          */
         loadEp: async (comicId, epId) => {
-            let res = await this.get(`${this.baseUrl}/chapter?id=${epId}`);
+            await this.ensureImageStreamSynced()
+            let targetId = epId || comicId
+            if (typeof targetId === 'string' && targetId.startsWith('jm')) {
+                targetId = targetId.substring(2)
+            }
+            let res = await this.get(`${this.baseUrl}/chapter?id=${targetId}`, (text) => {
+                let parsed = JSON.parse(text)
+                let ok = parsed && Array.isArray(parsed.images) && parsed.images.length > 0
+                return {
+                    ok: ok,
+                    error: '章节图片为空，请尝试切换Api域名或稍后重试',
+                    penalty: 10,
+                }
+            });
             let data = JSON.parse(res)
-            let images = data.images.map((e) => this.getImageUrl(epId, e))
+            let images = (Array.isArray(data.images) ? data.images : []).map((e) => this.getImageUrl(targetId, e))
+            if (images.length === 0) {
+                throw '章节图片为空，请尝试切换Api域名或稍后重试'
+            }
             return {
                 images: images
             }
@@ -840,16 +1086,13 @@ class JM extends ComicSource {
          */
         onImageLoad: (url, comicId, epId) => {
             const scrambleId = 220980
-            let pictureName = "";
-            for (let i = url.length - 1; i >= 0; i--) {
-                if (url[i] === '/') {
-                    pictureName = url.substring(i + 1, url.length - 5);
-                    break;
-                }
-            }
+            let slashIndex = url.lastIndexOf('/');
+            let fileName = slashIndex >= 0 ? url.substring(slashIndex + 1) : url;
+            let dotIndex = fileName.lastIndexOf('.');
+            let pictureName = dotIndex >= 0 ? fileName.substring(0, dotIndex) : fileName;
             epId = Number(epId);
             let num = 0
-            if(epId < scrambleId) {
+            if (epId < scrambleId) {
                 num = 0
             } else if (epId < 268850) {
                 num = 10
@@ -858,7 +1101,7 @@ class JM extends ComicSource {
                 let bytes = Convert.encodeUtf8(str)
                 let hash = Convert.md5(bytes)
                 let hashStr = Convert.hexEncode(hash)
-                let charCode = hashStr.charCodeAt(hashStr.length-1)
+                let charCode = hashStr.charCodeAt(hashStr.length - 1)
                 let remainder = charCode % 8
                 num = remainder * 2 + 2
             } else {
@@ -866,12 +1109,14 @@ class JM extends ComicSource {
                 let bytes = Convert.encodeUtf8(str)
                 let hash = Convert.md5(bytes)
                 let hashStr = Convert.hexEncode(hash)
-                let charCode = hashStr.charCodeAt(hashStr.length-1)
+                let charCode = hashStr.charCodeAt(hashStr.length - 1)
                 let remainder = charCode % 10
                 num = remainder * 2 + 2
             }
             if (num <= 1) {
-                return {}
+                return {
+                    headers: this.getImgHeaders(),
+                }
             }
             return {
                 headers: this.getImgHeaders(),
@@ -940,13 +1185,13 @@ class JM extends ComicSource {
             let json = JSON.parse(res)
             const pageSize = 6
             return {
-                comments: json.list.map((e) => new Comment({
+                comments: (json.list ?? []).map((e) => new Comment({
                     avatar: this.getAvatarUrl(e.photo),
                     userName: e.username,
                     time: e.addtime,
                     content: e.content.substring(e.content.indexOf('>') + 1, e.content.lastIndexOf('<')),
                 })),
-                maxPage: Math.floor(json.total / pageSize) + 1
+                maxPage: Math.floor((Number(json.total) || 0) / pageSize) + 1
             }
         },
         /**
@@ -990,82 +1235,71 @@ class JM extends ComicSource {
     console.log(setting1Value)
     ```
      */
-    settings = {
-        refreshDomains: {
-            title: "Refresh Domain List",
-            type: "callback",
-            buttonText: "Refresh",
-            callback: () => this.refreshApiDomains(true)
-        },
-        refreshDomainsOnStart: {
-            title: "Refresh Domain List on Startup",
-            type: "switch",
-            default: true,
-        },
-        apiDomain: {
-            title: "Api Domain",
-            type: "select",
-            options: [
-                {
-                    value: '1',
-                },
-                {
-                    value: '2',
-                },
-                {
-                    value: '3',
-                },
-                {
-                    value: '4',
-                },
-            ],
-            default: "1",
-        },
-        imageStream: {
-            title: "Image Stream",
-            type: "select",
-            options: [
-                {
-                    value: '1',
-                },
-                {
-                    value: '2',
-                },
-                {
-                    value: '3',
-                },
-                {
-                    value: '4',
-                },
-            ],
-            default: "1",
-        },
-        favoriteOrder: {
-            title: "Favorite Order",
-            type: "select",
-            options: [
-                {
-                    value: 'mr',
-                    text: 'Add Time',
-                },
-                {
-                    value: 'mp',
-                    text: 'Update Time',
-                }
-            ],
-            default: 'mr'
-        },
-        dailyCheckInTask: {
-            title: "Daily Check-in Task",
-            type: "switch",
-            default: false
-        },
-        dailyCheckIn: {
-            title: "Manual Check-In",
-            type: "callback",
-            buttonText: "Check-In",
-            callback: () => this.dailyCheckIn()
-        },
+    get settings() {
+        let apiDomainOptions = this.apiDomains.map((domain, i) => ({
+            value: String(i + 1),
+            text: domain,
+        }))
+        let imageStreamOptions = [1, 2, 3, 4].map((i) => {
+            let name = `${this.translate('Image Source')} ${i}`
+            let host = JM.imageHosts[String(i)]
+            return {
+                value: String(i),
+                text: host ? `${name} (${host})` : name,
+            }
+        })
+
+        return {
+            refreshDomains: {
+                title: "Refresh Domain List",
+                type: "callback",
+                buttonText: "Refresh",
+                callback: () => this.refreshApiDomains(true)
+            },
+            refreshDomainsOnStart: {
+                title: "Refresh Domain List on Startup",
+                type: "switch",
+                default: true,
+            },
+            apiDomain: {
+                title: "Api Domain",
+                type: "select",
+                options: apiDomainOptions,
+                default: "1",
+            },
+            imageStream: {
+                title: "Image Stream",
+                type: "select",
+                options: imageStreamOptions,
+                default: "1",
+            },
+            favoriteOrder: {
+                title: "Favorite Order",
+                type: "select",
+                options: [
+                    {
+                        value: 'mr',
+                        text: 'Add Time',
+                    },
+                    {
+                        value: 'mp',
+                        text: 'Update Time',
+                    }
+                ],
+                default: 'mr'
+            },
+            dailyCheckInTask: {
+                title: "Daily Check-in Task",
+                type: "switch",
+                default: false
+            },
+            dailyCheckIn: {
+                title: "Manual Check-In",
+                type: "callback",
+                buttonText: "Check-In",
+                callback: () => this.dailyCheckIn()
+            },
+        }
     }
 
     // [Optional] translations for the strings in this config
@@ -1076,6 +1310,7 @@ class JM extends ComicSource {
             'Refresh Domain List on Startup': '启动时刷新域名列表',
             'Api Domain': 'Api域名',
             'Image Stream': '图片分流',
+            'Image Source': '图源',
             'Favorite Order': '收藏夹排序',
             'Daily Check-in Task': '每日自动签到',
             'Manual Check-In': '手动签到',
@@ -1095,6 +1330,7 @@ class JM extends ComicSource {
             'Refresh Domain List on Startup': '啟動時刷新域名列表',
             'Api Domain': 'Api域名',
             'Image Stream': '圖片分流',
+            'Image Source': '圖源',
             'Favorite Order': '收藏夾排序',
             'Daily Check-in Task': '每日自動簽到',
             'Manual Check-In': '手動簽到',

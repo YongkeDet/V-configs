@@ -1,5 +1,5 @@
 /**
- * 漫蛙吧：图片解密、分类与搜索优化版（2026-10-21）
+ * 漫蛙吧：图片解密、分类与搜索优化版（2026-12-02）
  * 基于 venera-app/venera-configs 的 manwaba.js 1.0.3。
  * 图片加密格式参考 AXmishell 在 PR #314 的提交：
  * https://github.com/venera-app/venera-configs/pull/314
@@ -11,7 +11,9 @@
  * GitHub 托管版：可从配置内的 url 获取后续更新。
  * 1.0.6：分类直连当前域名；使用 dart:io 保留 POST 并处理 301/302/307/308。
  * 1.0.7：搜索输入处理、无结果时回退关键词、相关性排序、去重和分页兼容。
- * 搜索优化经过本地回归测试；未完成在线搜索实测。
+ * 1.0.8：移除已失效/污染域名 mwuu.cc 与重定向域名 manwaxu.cc，改用当前直连线路；
+ *        支持从官方发布页（mwmw.cc / manwami.cc）动态发现线路并自动容灾切换；
+ *        修复章节接口 image_source 参数与多页章节拉取，统一重写失效图床并新增线路/图床设置。
  */
 class ManWaBa extends ComicSource {
   // Note: The fields which are marked as [Optional] should be removed if not used
@@ -22,18 +24,393 @@ class ManWaBa extends ComicSource {
   // unique id of the source
   key = "manwaba_imagefix";
 
-  version = "1.0.7";
+  version = "1.0.8";
 
   minAppVersion = "1.4.0";
 
   // 从个人仓库更新，保留修复源的 key。
   url = "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/manwaba_fixed.js";
 
-  //修改域名不能用问题
-  api = "https://mwuu.cc/api";
+  static BROWSER_UA =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
-  // 分类单独直连当前域名，绕开旧域名跳转时 POST 被转为 GET 的问题。
-  categoryApi = "https://manwaxu.cc/api";
+  // 官方永久页 / 走失页，用于动态获取最新可用线路。
+  static PERMANENT_PAGE = "https://mwmw.cc/";
+  static LOST_PAGE = "https://manwami.cc/";
+
+  // 2026-12-02 实测国内 DNS 正常解析且直连 200 的可用线路。
+  static FALLBACK_DOMAINS = [
+    "manwabc.cc",
+    "manwabd.cc",
+    "manwauu.cc",
+    "www.manwabt.cc",
+    "manwarr.cc",
+    "manwayy.cc",
+    "www.manwawz.cc",
+    "manwamm.cc",
+  ];
+
+  // 已知 DNS 污染或仅 301 跳转的旧域名，自动过滤/迁移。
+  static DEAD_DOMAINS = [
+    "mwuu.cc",
+    "manwaxu.cc",
+    "manwadz.cc",
+    "manwaze.cc",
+    "manwazi.cc",
+  ];
+
+  // 2026-12-02 实测国内 DNS 正常解析且稳定返回 200 的图床线路（原 IP 线路可能超时/502）。
+  static FALLBACK_IMAGE_HOSTS = [
+    { name: "默认图床", url: "https://tu.mhttu.cc" },
+    { name: "图床线路A", url: "https://mwtusi.cc" },
+    { name: "图床线路B", url: "https://tu.mwzu.cc" },
+    { name: "直连线路", url: "https://38.147.106.154:8088" },
+  ];
+
+  static discoveredDomains = null;
+  static discoveredImageRoutes = null;
+  static domainFailScores = {};
+  static activeDomain = null;
+  static lastSelectedLine = null;
+
+  get domains() {
+    return ManWaBa.discoveredDomains && ManWaBa.discoveredDomains.length
+      ? ManWaBa.discoveredDomains
+      : ManWaBa.FALLBACK_DOMAINS;
+  }
+
+  get preferredDomain() {
+    let selected = "";
+    try {
+      selected = String(this.loadSetting("line") || "").trim();
+    } catch (_) {
+      selected = "";
+    }
+    selected = selected.replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+    if (!selected || ManWaBa.DEAD_DOMAINS.includes(selected)) {
+      selected = this.domains[0];
+    }
+    if (ManWaBa.lastSelectedLine !== null && ManWaBa.lastSelectedLine !== selected) {
+      ManWaBa.activeDomain = null;
+      ManWaBa.domainFailScores[selected] = 0;
+    }
+    ManWaBa.lastSelectedLine = selected;
+    return selected;
+  }
+
+  get baseUrl() {
+    const preferred = this.preferredDomain;
+    return `https://${ManWaBa.activeDomain || preferred}`;
+  }
+
+  get api() {
+    return `${this.baseUrl}/api`;
+  }
+
+  get categoryApi() {
+    return `${this.baseUrl}/api`;
+  }
+
+  get imageBase() {
+    let selected = "";
+    try {
+      selected = String(this.loadSetting("imageLine") || "").trim().replace(/\/+$/, "");
+    } catch (_) {
+      selected = "";
+    }
+    if (!/^https?:\/\/.+/.test(selected)) {
+      return ManWaBa.FALLBACK_IMAGE_HOSTS[0].url;
+    }
+    return selected;
+  }
+
+  get settings() {
+    const lineOpts = this.domains.map((host) => ({ value: host, text: host }));
+    try {
+      const cur = String(this.loadSetting("line") || "").trim();
+      if (cur && !lineOpts.some((o) => o.value === cur)) {
+        lineOpts.unshift({ value: cur, text: cur });
+      }
+    } catch (_) {}
+
+    const imgRoutes = [];
+    const seenImg = new Set();
+    const addImgRoute = (r) => {
+      const u = String((r && r.url) || "").trim().replace(/\/+$/, "");
+      if (u && !seenImg.has(u)) {
+        seenImg.add(u);
+        imgRoutes.push({ name: (r && r.name) || "", url: u });
+      }
+    };
+    for (const r of ManWaBa.FALLBACK_IMAGE_HOSTS) addImgRoute(r);
+    if (ManWaBa.discoveredImageRoutes && ManWaBa.discoveredImageRoutes.length) {
+      for (const r of ManWaBa.discoveredImageRoutes) addImgRoute(r);
+    }
+    const imgOpts = imgRoutes.map((r) => ({
+      value: r.url,
+      text: `${r.name ? r.name + " " : ""}${r.url.replace(/^https?:\/\//i, "")}`,
+    }));
+    try {
+      const curImg = String(this.loadSetting("imageLine") || "").trim().replace(/\/+$/, "");
+      if (curImg && !imgOpts.some((o) => o.value === curImg)) {
+        imgOpts.unshift({
+          value: curImg,
+          text: curImg.replace(/^https?:\/\//i, ""),
+        });
+      }
+    } catch (_) {}
+
+    return {
+      line: {
+        title: "API线路",
+        type: "select",
+        options: lineOpts,
+        default: ManWaBa.FALLBACK_DOMAINS[0],
+      },
+      imageLine: {
+        title: "图床线路",
+        type: "select",
+        options: imgOpts,
+        default: ManWaBa.FALLBACK_IMAGE_HOSTS[0].url,
+      },
+      refreshDomains: {
+        title: "刷新可用线路",
+        type: "callback",
+        buttonText: "刷新",
+        callback: () => this.refreshDomains(true),
+      },
+    };
+  }
+
+  normalizeDomain(value) {
+    if (typeof value !== "string") return null;
+    const host = value.trim().replace(/^https?:\/\//i, "").replace(/[/?#].*$/, "").toLowerCase();
+    if (!host || !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(host)) return null;
+    return host;
+  }
+
+  getDomainFromUrl(url) {
+    const match = /^https?:\/\/([^/?#]+)/i.exec(String(url || ""));
+    return match ? match[1].toLowerCase() : null;
+  }
+
+  replaceUrlDomain(url, domain) {
+    return String(url).replace(/^https?:\/\/[^/?#]+/i, `https://${domain}`);
+  }
+
+  getCandidateDomains(preferredDomain) {
+    const ordered = [];
+    const add = (value) => {
+      const host = this.normalizeDomain(value);
+      if (host && !ManWaBa.DEAD_DOMAINS.includes(host) && !ordered.includes(host)) {
+        ordered.push(host);
+      }
+    };
+    add(preferredDomain);
+    add(ManWaBa.activeDomain);
+    add(this.preferredDomain);
+    for (const d of this.domains) add(d);
+    for (const d of ManWaBa.FALLBACK_DOMAINS) add(d);
+
+    return ordered
+      .map((domain, idx) => ({
+        domain,
+        idx,
+        score: ManWaBa.domainFailScores[domain] ?? 0,
+      }))
+      .sort((a, b) => a.score - b.score || a.idx - b.idx)
+      .map((item) => item.domain);
+  }
+
+  recordDomainFailure(domain, penalty = 3) {
+    if (!domain) return;
+    ManWaBa.domainFailScores[domain] = (ManWaBa.domainFailScores[domain] ?? 0) + penalty;
+    if (ManWaBa.activeDomain === domain) {
+      ManWaBa.activeDomain = null;
+    }
+  }
+
+  recordDomainSuccess(domain) {
+    if (!domain) return;
+    ManWaBa.domainFailScores[domain] = 0;
+    ManWaBa.activeDomain = domain;
+  }
+
+  decodeBase64Ascii(str) {
+    const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=";
+    let out = "";
+    let bc = 0;
+    let bs = 0;
+    str = String(str || "").replace(/=+$/, "");
+    for (let i = 0; i < str.length; i++) {
+      const buffer = chars.indexOf(str.charAt(i));
+      if (buffer === -1) continue;
+      bs = bc % 4 ? bs * 64 + buffer : buffer;
+      if (bc++ % 4) {
+        out += String.fromCharCode(255 & (bs >> ((-2 * bc) & 6)));
+      }
+    }
+    return out;
+  }
+
+  async refreshDomains(showMessage = false) {
+    const found = [];
+    const addHost = (raw) => {
+      const host = this.normalizeDomain(raw);
+      if (host && !ManWaBa.DEAD_DOMAINS.includes(host) && !found.includes(host)) {
+        found.push(host);
+      }
+    };
+
+    // 1. 优先解析官方永久地址页 mwmw.cc
+    try {
+      const res = await Network.sendRequest("GET", ManWaBa.PERMANENT_PAGE, {
+        "User-Agent": ManWaBa.BROWSER_UA,
+        "cache-time": "no",
+      });
+      if (res && res.status === 200 && res.body) {
+        const m = String(res.body).match(/const\s+e\s*=\s*\[([\s\S]*?)\]\.map/);
+        if (m) {
+          const items = m[1].match(/"([A-Za-z0-9+/=]+)"/g) || [];
+          for (const q of items) {
+            addHost(this.decodeBase64Ascii(q.slice(1, -1)));
+          }
+        }
+      }
+    } catch (_) {}
+
+    // 2. 补充解析走失发布页 manwami.cc
+    try {
+      const res = await Network.sendRequest("GET", ManWaBa.LOST_PAGE, {
+        "User-Agent": ManWaBa.BROWSER_UA,
+        "cache-time": "no",
+      });
+      if (res && res.status === 200 && res.body) {
+        const html = String(res.body);
+        const linkRe = /<a\s+([^>]*)>/gi;
+        let m;
+        while ((m = linkRe.exec(html))) {
+          if (!/testable/i.test(m[1])) continue;
+          const hm = m[1].match(/href="(https?:\/\/[^"]+)"/i);
+          if (hm) addHost(hm[1]);
+        }
+      }
+    } catch (_) {}
+
+    if (found.length > 0) {
+      ManWaBa.discoveredDomains = found;
+      ManWaBa.domainFailScores = {};
+      ManWaBa.activeDomain = null;
+      if (showMessage && typeof UI !== "undefined" && UI.showMessage) {
+        UI.showMessage(`已更新 ${found.length} 条可用线路，首选：${found[0]}`);
+      }
+    } else if (showMessage && typeof UI !== "undefined" && UI.showMessage) {
+      UI.showMessage(`线路刷新失败，继续使用内置线路：${ManWaBa.FALLBACK_DOMAINS[0]}`);
+    }
+
+    // 同步探测最新 IMAGE_ROUTES（失败不影响主流程）
+    try {
+      const res = await this.requestWithFailover("GET", `${this.baseUrl}/`, {
+        headers: { "User-Agent": ManWaBa.BROWSER_UA },
+        expectJson: false,
+      });
+      const m = String(res.body || "").match(/IMAGE_ROUTES\s*=\s*(\[[\s\S]*?\])\s*;/);
+      if (m) {
+        const arr = JSON.parse(m[1]);
+        const routes = [];
+        const seen = new Set();
+        for (const item of arr) {
+          const u = String((item && item.Url) || "").trim().replace(/\/+$/, "");
+          if (u && !seen.has(u)) {
+            seen.add(u);
+            routes.push({ name: (item && item.Name) || "线路", url: u });
+          }
+        }
+        if (routes.length > 0) {
+          ManWaBa.discoveredImageRoutes = routes;
+        }
+      }
+    } catch (_) {}
+
+    return this.domains;
+  }
+
+  async requestWithFailover(
+    method,
+    url,
+    { params, headers, payload, expectJson = true, validator = null } = {}
+  ) {
+    let requestUrl = url;
+    if (params) {
+      const paramsStr = Object.keys(params)
+        .filter((key) => params[key] !== undefined && params[key] !== null)
+        .map((key) => `${encodeURIComponent(key)}=${encodeURIComponent(params[key])}`)
+        .join("&");
+      if (paramsStr) {
+        requestUrl += `${requestUrl.includes("?") ? "&" : "?"}${paramsStr}`;
+      }
+    }
+
+    const baseHeaders = {
+      "User-Agent": ManWaBa.BROWSER_UA,
+      ...(expectJson ? { Accept: "application/json" } : {}),
+      ...(headers || {}),
+    };
+    if (payload !== undefined && !baseHeaders["Content-Type"] && !baseHeaders["content-type"]) {
+      baseHeaders["Content-Type"] = "application/json";
+    }
+
+    const preferred = this.getDomainFromUrl(requestUrl);
+    const candidates = preferred ? this.getCandidateDomains(preferred) : [null];
+    let lastError = "Network error";
+
+    for (const domain of candidates) {
+      const targetUrl = domain ? this.replaceUrlDomain(requestUrl, domain) : requestUrl;
+      const reqHeaders = { ...baseHeaders };
+      if (domain && !reqHeaders.Referer && !reqHeaders.referer) {
+        reqHeaders.Referer = `https://${domain}/`;
+      }
+
+      let res;
+      try {
+        res = await Network.sendRequest(method, targetUrl, reqHeaders, payload);
+      } catch (error) {
+        this.recordDomainFailure(domain, 4);
+        lastError = error;
+        continue;
+      }
+
+      if (!res || res.status !== 200) {
+        const status = res ? res.status : "unknown";
+        this.recordDomainFailure(domain, 3);
+        lastError = `Invalid status code: ${status}`;
+        continue;
+      }
+
+      if (expectJson) {
+        let json;
+        try {
+          json = JSON.parse(res.body);
+        } catch (error) {
+          this.recordDomainFailure(domain, 4);
+          lastError = "漫蛙返回的数据格式异常";
+          continue;
+        }
+        if (validator && !validator(json)) {
+          this.recordDomainFailure(domain, 3);
+          lastError = "漫蛙返回的数据内容异常";
+          continue;
+        }
+        this.recordDomainSuccess(domain);
+        return json;
+      }
+
+      this.recordDomainSuccess(domain);
+      return res;
+    }
+
+    throw lastError;
+  }
 
   // 只识别明确的图片文件头，避免把错误页面或密文当成图片。
   isImageData(bytes) {
@@ -100,48 +477,85 @@ class ManWaBa extends ComicSource {
     return image.buffer;
   }
 
+  rewriteImageUrl(url) {
+    let requestUrl = String(url || "").trim();
+    if (!requestUrl) return requestUrl;
+    if (requestUrl.startsWith("//")) {
+      requestUrl = "https:" + requestUrl;
+    } else if (requestUrl.startsWith("/")) {
+      requestUrl = `${this.imageBase}${requestUrl}`;
+    }
+    // 漫蛙 API 封面与部分章节可能返回超时/502 的裸 IP 节点（如 52.128.238.250:5367、38.246.114.12:8067），
+    // 统一将 /en_images/ 路径重写为当前选定的稳定图床（默认 https://tu.mhttu.cc）。
+    const enImgMatch = /^https?:\/\/[^/?#]+(\/en_images\/.*)$/i.exec(requestUrl);
+    if (enImgMatch) {
+      return `${this.imageBase}${enImgMatch[1]}`;
+    }
+    return requestUrl;
+  }
+
   imageLoadingConfig(url) {
-    const requestUrl = url.startsWith("//") ? "https:" + url : url;
+    const requestUrl = this.rewriteImageUrl(url);
     return {
       url: requestUrl,
       headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        "User-Agent": ManWaBa.BROWSER_UA,
+        Referer: `${this.baseUrl}/`,
       },
       // 保持同步，兼容 Venera 的正文及封面图片回调。
       onResponse: (buffer) => this.decodeImageResponse(buffer),
     };
   }
 
-  // dart:io 对 POST 的 301/302 不自动改为 GET，交由此处保留请求体跟随。
-  // 此客户端选项已由 Venera 1.4.0 支持，仅用于分类请求。
-  async fetchCategoryJson(url, payload) {
-    const headers = {
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      http_client: "dart:io",
-    };
-    for (let redirects = 0; redirects <= 5; redirects++) {
-      const res = await Network.sendRequest("POST", url, headers, payload);
-      if ([301, 302, 307, 308].includes(res.status)) {
-        const responseHeaders = res.headers || {};
-        const locationKey = Object.keys(responseHeaders).find(
-          (key) => key.toLowerCase() === "location"
-        );
-        const location = locationKey && responseHeaders[locationKey];
-        if (!location || redirects === 5) {
-          throw new Error("漫蛙分类域名跳转失败，请更新配置。HTTP " + res.status);
+  // 支持多线路容灾，并使用 dart:io 保留 POST 301/302/307/308 请求体跟随。
+  async fetchCategoryJson(path, payload) {
+    const candidates = this.getCandidateDomains(this.preferredDomain);
+    let lastError = "漫蛙分类请求失败";
+
+    for (const domain of candidates) {
+      let url = `https://${domain}/api${path}`;
+      const headers = {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "User-Agent": ManWaBa.BROWSER_UA,
+        Referer: `https://${domain}/`,
+        http_client: "dart:io",
+      };
+      try {
+        for (let redirects = 0; redirects <= 5; redirects++) {
+          const res = await Network.sendRequest("POST", url, headers, payload);
+          if ([301, 302, 307, 308].includes(res.status)) {
+            const responseHeaders = res.headers || {};
+            const locationKey = Object.keys(responseHeaders).find(
+              (key) => key.toLowerCase() === "location"
+            );
+            const location = locationKey && responseHeaders[locationKey];
+            if (!location || redirects === 5) {
+              throw new Error("漫蛙分类域名跳转失败，HTTP " + res.status);
+            }
+            url = this.resolveCategoryRedirect(url, String(location));
+            continue;
+          }
+          if (res.status !== 200) {
+            throw new Error(
+              "漫蛙分类请求失败：HTTP " + res.status + "，POST " + url +
+              "，body: " + String(res.body || "").slice(0, 200)
+            );
+          }
+          const json = JSON.parse(res.body);
+          if (!json || !json.data || !Array.isArray(json.data.list)) {
+            throw new Error("漫蛙分类返回的数据格式异常");
+          }
+          this.recordDomainSuccess(this.getDomainFromUrl(url) || domain);
+          return json;
         }
-        url = this.resolveCategoryRedirect(url, String(location));
-        continue;
+      } catch (error) {
+        this.recordDomainFailure(domain, 3);
+        lastError = error;
       }
-      if (res.status !== 200) {
-        throw new Error(
-          "漫蛙分类请求失败：HTTP " + res.status + "，POST " + url +
-          "，body: " + String(res.body || "").slice(0, 200)
-        );
-      }
-      return JSON.parse(res.body);
     }
+
+    throw lastError;
   }
 
   resolveCategoryRedirect(currentUrl, location) {
@@ -206,16 +620,18 @@ class ManWaBa extends ComicSource {
   }
 
   async fetchSearchPage(keyword, page, preferredApi, pageSize = 50) {
-    const endpoints = [...new Set([preferredApi, this.categoryApi, this.api].filter(Boolean))];
+    const preferredDomain = preferredApi ? this.getDomainFromUrl(preferredApi) : this.preferredDomain;
+    const candidates = this.getCandidateDomains(preferredDomain);
     let lastError;
-    for (const api of endpoints) {
+    for (const domain of candidates) {
+      const api = `https://${domain}/api`;
+      const origin = `https://${domain}`;
       for (const size of pageSize > 20 ? [pageSize, 20] : [pageSize]) {
         try {
-          const origin = api.replace(/\/api\/?$/, "");
-          const json = await this.fetchJson(api + "/search", {
+          const json = await this.fetchJsonSingle(api + "/search", {
             params: { keyword, type: "mh", page, pageSize: size },
             headers: {
-              "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+              "User-Agent": ManWaBa.BROWSER_UA,
               Referer: origin + "/search",
             },
           });
@@ -223,18 +639,25 @@ class ManWaBa extends ComicSource {
           if (!data || !Array.isArray(data.list)) {
             throw new Error("漫蛙搜索返回的数据格式异常，请更新配置。");
           }
+          this.recordDomainSuccess(domain);
           const pagination = data.pagination || json.pagination || {};
           const rawTotal = data.total != null ? data.total : pagination.total;
           let total = rawTotal != null && Number.isFinite(Number(rawTotal)) && Number(rawTotal) >= 0
             ? Number(rawTotal) : null;
           if (total === 0 && data.list.length) total = null;
           const reportedSize = Number(pagination.pageSize || pagination.page_size || data.pageSize || data.page_size);
-          return { api, list: data.list, total, requestedSize: size,
-            pageSize: Number.isInteger(reportedSize) && reportedSize > 0 && reportedSize <= 500 ? reportedSize : null };
+          return {
+            api,
+            list: data.list,
+            total,
+            requestedSize: size,
+            pageSize: Number.isInteger(reportedSize) && reportedSize > 0 && reportedSize <= 500 ? reportedSize : null,
+          };
         } catch (error) {
           lastError = error;
           // 若站点拒绝较大的分页参数，使用原配置的 20 条重试。
           if (size > 20 && /Invalid status code: (?:400|413|422)\b/.test(String(error))) continue;
+          this.recordDomainFailure(domain, 3);
           break;
         }
       }
@@ -302,8 +725,13 @@ class ManWaBa extends ComicSource {
       // 部分站点限制最多 20 条，不能按请求的 50 条直接计算页数。
       const pageSize = first.pageSize || (first.list.length && (first.total == null || first.total > first.list.length)
         ? Math.min(first.requestedSize, first.list.length) : first.requestedSize);
-      session = { query: selected, api: first.api, pageSize,
-        expires: Date.now() + (first.list.length ? 5 * 60 * 1000 : 30 * 1000), pages: new Map([[1, first]]) };
+      session = {
+        query: selected,
+        api: first.api,
+        pageSize,
+        expires: Date.now() + (first.list.length ? 5 * 60 * 1000 : 30 * 1000),
+        pages: new Map([[1, first]]),
+      };
       this._searchSessions.set(key, session);
       while (this._searchSessions.size > 6) this._searchSessions.delete(this._searchSessions.keys().next().value);
     }
@@ -320,37 +748,43 @@ class ManWaBa extends ComicSource {
     return { comics: this.parseSearchResults(data.list, key), maxPage };
   }
 
+  async fetchJsonSingle(url, { method = "GET", params, headers, payload } = {}) {
+    if (params) {
+      const paramsStr = Object.keys(params)
+        .filter((key) => params[key] !== undefined && params[key] !== null)
+        .map((key) => `${encodeURIComponent(key)}=${encodeURIComponent(params[key])}`)
+        .join("&");
+      if (paramsStr) {
+        url += `${url.includes("?") ? "&" : "?"}${paramsStr}`;
+      }
+    }
+    const h = {
+      Accept: "application/json",
+      "User-Agent": ManWaBa.BROWSER_UA,
+      ...(headers || {}),
+    };
+    if (payload !== undefined && !h["Content-Type"] && !h["content-type"]) {
+      h["Content-Type"] = "application/json";
+    }
+    const res = await Network.sendRequest(method, url, h, payload);
+    if (!res || res.status !== 200) {
+      throw `Invalid status code: ${res ? res.status : "unknown"}, body: ${res ? String(res.body || "").slice(0, 200) : ""}`;
+    }
+    return JSON.parse(res.body);
+  }
 
   init() {
-    /**
-     * Sends an HTTP request.
-     * @param {string} url - The URL to send the request to.
-     * @param {string} method - The HTTP method (e.g., GET, POST, PUT, PATCH, DELETE).
-     * @param {Object} params - The query parameters to include in the request.
-     * @param {Object} headers - The headers to include in the request.
-     * @param {string} payload - The payload to include in the request.
-     * @returns {Promise<Object>} The response from the request.
-     */
     this.fetchJson = async (
       url,
-      { method = "GET", params, headers, payload } = {}
+      { method = "GET", params, headers, payload, validator } = {}
     ) => {
-      if (params) {
-        let params_str = Object.keys(params)
-          .map((key) => `${encodeURIComponent(key)}=${encodeURIComponent(params[key])}`)
-          .join("&");
-        url += `${url.includes("?") ? "&" : "?"}${params_str}`;
-      }
-      headers = { Accept: "application/json", ...(headers || {}) };
-      if (payload !== undefined && !headers["Content-Type"] && !headers["content-type"]) {
-        headers["Content-Type"] = "application/json";
-      }
-      let res = await Network.sendRequest(method, url, headers, payload);
-      if (res.status !== 200) {
-        throw `Invalid status code: ${res.status}, body: ${res.body}`;
-      }
-      let json = JSON.parse(res.body);
-      return json;
+      return this.requestWithFailover(method, url, {
+        params,
+        headers,
+        payload,
+        expectJson: true,
+        validator,
+      });
     };
     this.logger = {
       error: (msg) => {
@@ -363,6 +797,9 @@ class ManWaBa extends ComicSource {
         log("warning", this.name, msg);
       },
     };
+
+    // 后台刷新最新可用线路与图床（不阻塞启动）。
+    this.refreshDomains(false).catch(() => {});
   }
 
   // explore page list
@@ -391,22 +828,23 @@ class ManWaBa extends ComicSource {
           flag: false,
         };
         const url = `${this.api}/home`;
-        const data = await this.fetchJson(url, { params }).then(
-          (res) => res.data
-        );
+        const data = await this.fetchJson(url, {
+          params,
+          validator: (json) => json && json.data && Array.isArray(json.data.comicList),
+        }).then((res) => res.data);
         let magnaList = {
-          热门: data.comicList,
-          最新完整版: data.gufengList,
-          最新更新: data.xuanhuanList,
-          热门收藏: data.xiaoyuanList,
+          热门: data.comicList || [],
+          最新完整版: data.gufengList || [],
+          最新更新: data.xuanhuanList || [],
+          热门收藏: data.xiaoyuanList || [],
         };
         function parseComic(comic) {
           return new Comic({
             id: comic.id.toString(),
-            title: comic.title,
-            subTitle: comic.author,
-            cover: comic.pic,
-            tags: comic.tags.split(","),
+            title: comic.title || "",
+            subTitle: comic.author || "",
+            cover: comic.pic || "",
+            tags: String(comic.tags || "").split(",").filter(Boolean),
           });
         }
         let result = {};
@@ -528,7 +966,7 @@ class ManWaBa extends ComicSource {
         "19r": "/cate/19plus",
         "台版": "/cate/taiwanver",
       };
-      let url = this.categoryApi + (pathMap[param] || "/cate");
+      let path = pathMap[param] || "/cate";
       let payload = JSON.stringify({
         page: {
           page: page,
@@ -557,17 +995,17 @@ class ManWaBa extends ComicSource {
         },
       });
 
-      let data = await this.fetchCategoryJson(url, payload)
+      let data = await this.fetchCategoryJson(path, payload)
         .then((res) => res.data.list);
 
       function parseComic(comic) {
         return new Comic({
-          id: comic.url.split("/").pop(),
-          title: comic.title,
-          subTitle: comic.author,
-          cover: comic.pic,
-          tags: comic.tags.split(","),
-          description: comic.intro,
+          id: comic.url ? comic.url.split("/").pop() : String(comic.id || ""),
+          title: comic.title || "",
+          subTitle: comic.author || "",
+          cover: comic.pic || "",
+          tags: String(comic.tags || "").split(",").filter(Boolean),
+          description: comic.intro || "",
           status: comic.status == 0 ? "连载中" : "已完结",
         });
       }
@@ -618,46 +1056,84 @@ class ManWaBa extends ComicSource {
     /**
      * load comic info
      * @param id {string}
-     * @returns {Promise<ComicDetails>}s
+     * @returns {Promise<ComicDetails>}
      */
     loadInfo: async (id) => {
       let url = `${this.api}/comic/${id}`;
-      let data = await this.fetchJson(url, { payload: undefined }).then(
-        (res) => res.data
-      );
+      let data = await this.fetchJson(url, {
+        payload: undefined,
+        validator: (json) => json && json.data && (json.data.id != null || json.data.title),
+      }).then((res) => res.data);
+
       let chapterId = data.id;
       let chapterApi = `${this.api}/comic/chapter`;
-      let params = {
-        comicId: chapterId,
-        page: 1,
-        pageSize: 1,
-      };
-      let pageRes = await this.fetchJson(chapterApi, { params });
-      let total = pageRes.pagination.total;
-
-      let chapterRes = await this.fetchJson(chapterApi, {
+      let firstRes = await this.fetchJson(chapterApi, {
         params: {
-          ...params,
-          pageSize: total,
+          comicId: chapterId,
+          page: 1,
+          pageSize: 1,
         },
       });
-      let chapterList = chapterRes.data;
+      let total = Number(firstRes && firstRes.pagination && firstRes.pagination.total) || 0;
       let chapters = new Map();
-      chapterList.forEach((item) => {
-        chapters.set(item.id.toString(), item.title.toString());
-      });
+      const addChapters = (list) => {
+        (list || []).forEach((item) => {
+          if (item && item.id != null) {
+            chapters.set(item.id.toString(), String(item.title || ""));
+          }
+        });
+      };
+
+      if (total > 0) {
+        let chapterRes = await this.fetchJson(chapterApi, {
+          params: {
+            comicId: chapterId,
+            page: 1,
+            pageSize: total,
+          },
+        });
+        let firstList = (chapterRes && chapterRes.data) || [];
+        addChapters(firstList);
+
+        // 若服务端限制单页条数导致未一次返回全部章节，自动翻页补全。
+        if (firstList.length > 0 && chapters.size < total) {
+          const perPage = firstList.length;
+          const totalPages = Math.ceil(total / perPage);
+          for (let p = 2; p <= totalPages; p++) {
+            const pageRes = await this.fetchJson(chapterApi, {
+              params: {
+                comicId: chapterId,
+                page: p,
+                pageSize: perPage,
+              },
+            });
+            const pageList = (pageRes && pageRes.data) || [];
+            if (!pageList.length) break;
+            addChapters(pageList);
+          }
+        }
+      }
+
+      let updateTime;
+      if (data.editTime) {
+        const d = new Date(Number(data.editTime) * 1000);
+        if (!Number.isNaN(d.getTime())) {
+          const pad = (n) => String(n).padStart(2, "0");
+          updateTime = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+        }
+      }
 
       return new ComicDetails({
-        title: data.title.toString(),
-        subTitle: data.author.toString(),
-        cover: data.cover,
+        title: String(data.title || ""),
+        subTitle: String(data.author || ""),
+        cover: data.cover || "",
         tags: {
-          类型: data.tags.split(","),
-          状态: data.status == 0 ? "连载中" : "已完结",
+          类型: String(data.tags || "").split(",").filter(Boolean),
+          状态: data.status == 0 ? ["连载中"] : ["已完结"],
         },
         chapters,
-        description: data.intro,
-        updateTime: new Date(data.editTime * 1000).toLocaleDateString(),
+        description: data.intro || "",
+        updateTime,
       });
     },
     /**
@@ -667,22 +1143,35 @@ class ManWaBa extends ComicSource {
      * @returns {Promise<{images: string[]}>}
      */
     loadEp: async (comicId, epId) => {
+      if (epId === undefined || epId === null || epId === "" || epId === "null" || epId === "undefined") {
+        throw "章节 id 无效（当前漫画没有可用章节）";
+      }
       let imgApi = `${this.api}/comic/image/${epId}`;
-      let params = {
+      let baseParams = {
         page: 1,
-        pageSize: 1,
-        imageSource: "https://tu.mhttu.cc",
+        page_size: 1,
+        image_source: this.imageBase,
       };
-      let pageNum = await this.fetchJson(imgApi, {
-        params,
-      }).then((res) => res.data.pagination.total);
+      let firstRes = await this.fetchJson(imgApi, {
+        params: baseParams,
+        validator: (json) => json && json.data && json.data.pagination,
+      });
+      let pageNum = Number(firstRes.data.pagination.total) || 0;
+      if (pageNum <= 0) {
+        throw "章节图片为空，请稍后重试或切换线路";
+      }
       let imageRes = await this.fetchJson(imgApi, {
         params: {
-          ...params,
+          ...baseParams,
           page_size: pageNum,
+          pageSize: pageNum,
         },
+        validator: (json) => json && json.data && Array.isArray(json.data.images) && json.data.images.length > 0,
       }).then((res) => res.data.images);
-      let images = imageRes.map((item) => item.url);
+      let images = (imageRes || []).map((item) => item.url).filter(Boolean);
+      if (images.length === 0) {
+        throw "章节图片为空，请稍后重试或切换线路";
+      }
       return {
         images,
       };

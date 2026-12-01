@@ -5,12 +5,35 @@ class Baozi extends ComicSource {
   // 唯一标识符
   key = "baozi";
 
-  version = "1.1.9";
+  version = "1.2.0";
 
-  minAppVersion = "1.5.0";
+  minAppVersion = "1.4.0";
 
   // 更新链接
   url = "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/baozi.js";
+
+  static BROWSER_UA =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+
+  // 2026-12-02 实测可用镜像优先排序（cn.bzmgcn.com / cn.baozimhcn.com 会 302 到 502 的 www.baozimh.com）
+  static MIRROR_DOMAINS = [
+    "webmota.com",
+    "kukuc.co",
+    "twmanga.com",
+    "dinnerku.com",
+    "bzmgcn.com",
+    "baozimhcn.com",
+  ];
+
+  // 已知失效或证书异常的旧图片 CDN，自动忽略回退默认
+  static DEAD_CDN_DOMAINS = [
+    "ascn-a3.bzcdn.net",
+    "asgb-a3.bzcdn.net",
+  ];
+
+  static activeOrigin = null;
+  static lastLangDomain = null;
+  static originFailScores = {};
 
   settings = {
     language: {
@@ -26,25 +49,24 @@ class Baozi extends ComicSource {
       title: "主域名",
       type: "select",
       options: [
-        { value: "bzmgcn.com" },
-        { value: "baozimhcn.com" },
         { value: "webmota.com" },
         { value: "kukuc.co" },
         { value: "twmanga.com" },
         { value: "dinnerku.com" },
+        { value: "bzmgcn.com" },
+        { value: "baozimhcn.com" },
       ],
-      default: "bzmgcn.com",
+      default: "webmota.com",
     },
     cdn_domains: {
       title: "图片资源站域名",
       type: "select",
       options: [
-        { value: "as-rsa1-usla.baozicdn.com" },
-        { value: "ascn-a3.bzcdn.net" },
-        { value: "asgb-a3.bzcdn.net" },
-        { value: "as.baozimh.com" },
-        { value: "s1.baozicdn.com" },
         { value: "", text: "默认" },
+        { value: "s1.baozicdn.com" },
+        { value: "s1.bzcdn.net" },
+        { value: "as-rsa1-usla.baozicdn.com" },
+        { value: "as.baozimh.com" },
       ],
       default: "",
     },
@@ -54,235 +76,263 @@ class Baozi extends ComicSource {
       options: [
         {
           value: "/w640",
-          text: "640p"
+          text: "640p",
         },
         {
           value: "",
-          text: "原图"
-        }
+          text: "原图",
+        },
       ],
       default: "/w640",
     },
   };
 
-  // 动态生成完整域名
+  // 动态生成语言与域名
   get lang() {
-    return this.loadSetting("language") || this.settings.language.default;
+    let val = "";
+    try {
+      val = String(this.loadSetting("language") || "").trim();
+    } catch (_) {}
+    return val === "tw" ? "tw" : "cn";
   }
+
+  get selectedDomain() {
+    let domain = "";
+    try {
+      domain = String(this.loadSetting("domains") || "").trim();
+    } catch (_) {}
+    domain = domain.replace(/^https?:\/\//i, "").replace(/\/.*$/, "").toLowerCase();
+    return domain || this.settings.domains.default;
+  }
+
   get baseUrl() {
-    let domain = this.loadSetting("domains") || this.settings.domains.default;
-    return `https://${this.lang}.${domain}`;
+    const langDomain = `${this.lang}.${this.selectedDomain}`;
+    if (Baozi.lastLangDomain !== null && Baozi.lastLangDomain !== langDomain) {
+      Baozi.activeOrigin = null;
+      Baozi.originFailScores[`https://${langDomain}`] = 0;
+    }
+    Baozi.lastLangDomain = langDomain;
+    return Baozi.activeOrigin || `https://${langDomain}`;
+  }
+
+  get activeCookieDomain() {
+    const host = this.baseUrl.replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+    const parts = host.split(".");
+    return parts.length >= 2 ? parts.slice(-2).join(".") : host;
+  }
+
+  getCandidateOrigins() {
+    const lang = this.lang;
+    const otherLang = lang === "cn" ? "tw" : "cn";
+    const selected = this.selectedDomain;
+    const preferred = `https://${lang}.${selected}`;
+
+    // 检测用户是否手动切换了简繁或主域名
+    const langDomain = `${lang}.${selected}`;
+    if (Baozi.lastLangDomain !== null && Baozi.lastLangDomain !== langDomain) {
+      Baozi.activeOrigin = null;
+      Baozi.originFailScores[preferred] = 0;
+    }
+    Baozi.lastLangDomain = langDomain;
+
+    const ordered = [];
+    const add = (origin) => {
+      if (origin && !ordered.includes(origin)) ordered.push(origin);
+    };
+
+    if (Baozi.activeOrigin) add(Baozi.activeOrigin);
+    add(preferred);
+    for (const d of Baozi.MIRROR_DOMAINS) add(`https://${lang}.${d}`);
+    for (const d of Baozi.MIRROR_DOMAINS) add(`https://${otherLang}.${d}`);
+
+    return ordered
+      .map((origin, idx) => ({
+        origin,
+        idx,
+        score: Baozi.originFailScores[origin] ?? 0,
+      }))
+      .sort((a, b) => a.score - b.score || a.idx - b.idx)
+      .map((item) => item.origin);
+  }
+
+  recordOriginFailure(origin, penalty = 3) {
+    if (!origin) return;
+    Baozi.originFailScores[origin] = (Baozi.originFailScores[origin] ?? 0) + penalty;
+    if (Baozi.activeOrigin === origin) {
+      Baozi.activeOrigin = null;
+    }
+  }
+
+  recordOriginSuccess(origin) {
+    if (!origin) return;
+    Baozi.originFailScores[origin] = 0;
+    Baozi.activeOrigin = origin;
+  }
+
+  buildHeaders(origin, extra = {}) {
+    return {
+      "User-Agent": Baozi.BROWSER_UA,
+      Referer: `${origin}/`,
+      ...extra,
+    };
+  }
+
+  isSigninPage(body) {
+    if (typeof body !== "string" || !body) return false;
+    return (
+      body.includes("登入賬號") ||
+      body.includes("登录账号") ||
+      body.includes("signin.min.js")
+    );
+  }
+
+  isBlockedBody(body) {
+    if (typeof body !== "string" || !body) return false;
+    return (
+      body.includes("gatekeeperChallenge") ||
+      body.includes("challenge_required") ||
+      body.includes("502 Bad Gateway")
+    );
+  }
+
+  async requestWithFailover(pathOrBuilder, { method = "GET", headers = {}, body, expectJson = false, validator = null } = {}) {
+    const candidates = this.getCandidateOrigins();
+    let lastError = "包子漫画请求失败，请稍后重试或检查网络。";
+
+    for (const origin of candidates) {
+      const path = typeof pathOrBuilder === "function" ? pathOrBuilder(origin) : pathOrBuilder;
+      const url = path.startsWith("http") ? path : `${origin}${path}`;
+      const reqHeaders = this.buildHeaders(origin, {
+        ...(expectJson ? { Accept: "application/json", Origin: origin } : {}),
+        ...headers,
+      });
+
+      let res;
+      try {
+        res = method === "POST"
+          ? await Network.post(url, reqHeaders, body)
+          : await Network.get(url, reqHeaders);
+      } catch (err) {
+        this.recordOriginFailure(origin, 4);
+        lastError = err;
+        continue;
+      }
+
+      if (!res || res.status !== 200) {
+        const status = res ? res.status : "unknown";
+        this.recordOriginFailure(origin, status >= 500 || status === 403 ? 4 : 3);
+        lastError = new Error(`包子漫画请求失败：HTTP ${status}，请稍后重试或切换主域名。`);
+        continue;
+      }
+
+      if (this.isBlockedBody(res.body)) {
+        this.recordOriginFailure(origin, 4);
+        lastError = new Error("当前包子漫画线路暂不可用，请切换主域名或稍后重试。");
+        continue;
+      }
+
+      if (expectJson) {
+        let json;
+        try {
+          json = JSON.parse(res.body);
+        } catch (_) {
+          this.recordOriginFailure(origin, 4);
+          lastError = new Error("包子漫画返回的数据格式异常。");
+          continue;
+        }
+        if (validator && !validator(json)) {
+          this.recordOriginFailure(origin, 3);
+          lastError = new Error("包子漫画返回的数据内容异常。");
+          continue;
+        }
+        this.recordOriginSuccess(origin);
+        return { origin, res, json };
+      }
+
+      if (validator && !validator(res.body)) {
+        this.recordOriginFailure(origin, 3);
+        lastError = new Error("包子漫画页面内容异常。");
+        continue;
+      }
+
+      this.recordOriginSuccess(origin);
+      return { origin, res };
+    }
+
+    throw lastError;
   }
 
   /// 账号
   /// 设置为null禁用账号功能
-  account = {
-    /// 登录
-    /// 返回任意值表示登录成功
-    login: async (account, pwd) => {
-      let res = await Network.post(
-        `${this.baseUrl}/api/bui/signin`,
-        {
-          "content-type":
-            "multipart/form-data; boundary=----WebKitFormBoundaryFUNUxpOwyUaDop8s",
-        },
-        '------WebKitFormBoundaryFUNUxpOwyUaDop8s\r\nContent-Disposition: form-data; name="username"\r\n\r\n' +
-        account +
-        '\r\n------WebKitFormBoundaryFUNUxpOwyUaDop8s\r\nContent-Disposition: form-data; name="password"\r\n\r\n' +
-        pwd +
-        "\r\n------WebKitFormBoundaryFUNUxpOwyUaDop8s--\r\n"
-      );
-      if (res.status !== 200) {
-        throw "Invalid status code: " + res.status;
-      }
-      let json = JSON.parse(res.body);
-      let token = json.data;
-      Network.setCookies(this.baseUrl, [
-        new Cookie({
-          name: "TSID",
-          value: token,
-          domain: this.loadSetting("domains") || this.settings.domains.default,
-        }),
-      ]);
-      return "ok";
-    },
-
-    // 退出登录时将会调用此函数
-    logout: function () {
-      Network.deleteCookies(
-        this.loadSetting("domains") || this.settings.domains.default
-      );
-    },
-
-    get registerWebsite() {
-      return `${this.baseUrl}/user/signup`;
-    },
-  };
-
-  // 发现、分类和搜索共用规范域名及验证 Cookie；分类 language 参数跟随简繁设置。
-  categoryOrigin = "https://www.baozimh.com";
-
-  categoryHeaders() {
+  account = (() => {
+    const self = this;
     return {
-      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-      Accept: "application/json",
-      Referer: this.categoryOrigin + "/classify",
-      Origin: this.categoryOrigin,
-    };
-  }
+      /// 登录
+      /// 返回任意值表示登录成功
+      login: async (account, pwd) => {
+        const payload =
+          '------WebKitFormBoundaryFUNUxpOwyUaDop8s\r\nContent-Disposition: form-data; name="username"\r\n\r\n' +
+          account +
+          '\r\n------WebKitFormBoundaryFUNUxpOwyUaDop8s\r\nContent-Disposition: form-data; name="password"\r\n\r\n' +
+          pwd +
+          "\r\n------WebKitFormBoundaryFUNUxpOwyUaDop8s--\r\n";
 
-  async fetchProtected(url) {
-    const headers = this.categoryHeaders();
-    let response = await Network.get(url, headers);
-    if (response.status === 403) {
-      let challenge;
-      try { challenge = JSON.parse(response.body); } catch (_) {}
-      const challengeHtml = typeof response.body === "string" &&
-        response.body.includes("gatekeeperChallenge") ? response.body : null;
-      if ((challenge && challenge.error === "challenge_required") || challengeHtml) {
-        const path = challenge && challenge.challenge_url;
-        if (!challengeHtml && (typeof path !== "string" || !path.startsWith("/__gatekeeper_challenge/start?"))) {
-          throw new Error("包子分类验证入口已变化，请更新配置。");
+        const { origin, json } = await self.requestWithFailover("/api/bui/signin", {
+          method: "POST",
+          headers: {
+            "content-type":
+              "multipart/form-data; boundary=----WebKitFormBoundaryFUNUxpOwyUaDop8s",
+          },
+          body: payload,
+          expectJson: true,
+          validator: (j) => j && j.data,
+        });
+
+        let token = json.data;
+        const host = origin.replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+        const parts = host.split(".");
+        const cookieDomain = parts.length >= 2 ? parts.slice(-2).join(".") : host;
+        Network.setCookies(origin, [
+          new Cookie({
+            name: "TSID",
+            value: token,
+            domain: cookieDomain,
+          }),
+        ]);
+        return "ok";
+      },
+
+      // 退出登录时将会调用此函数
+      logout: () => {
+        for (const d of Baozi.MIRROR_DOMAINS) {
+          try {
+            Network.deleteCookies(d);
+          } catch (_) {}
         }
-        // 多个页面同时加载时共享一次验证，Cookie 由 Venera 网络层保存。
-        if (!this._categoryVerification) {
-          this._categoryVerification = this.verifyCategoryChallenge(path, challengeHtml)
-            .finally(() => { this._categoryVerification = null; });
-        }
-        await this._categoryVerification;
-        response = await Network.get(url, headers);
-      }
-    }
-    if (response.status !== 200) {
-      throw new Error("包子漫画请求失败：HTTP " + response.status + "，请稍后重试或检查网络。");
-    }
-    return response;
-  }
+      },
 
-  async fetchCategory(url) {
-    const response = await this.fetchProtected(url);
-    const json = JSON.parse(response.body);
-    if (!Array.isArray(json.items)) {
-      throw new Error("包子分类返回的数据格式已变化，请更新配置。");
-    }
-    return json;
-  }
-
-  async verifyCategoryChallenge(path, challengeHtml) {
-    const headers = this.categoryHeaders();
-    let html = challengeHtml;
-    if (!html) {
-      const response = await Network.get(this.categoryOrigin + path, headers);
-      if (response.status !== 200) {
-        throw new Error("包子分类验证暂不可用：HTTP " + response.status);
-      }
-      html = response.body;
-    }
-    // 只提取网站协议中的数据，不执行网页返回的 JavaScript。
-    const read = (name, pattern) => {
-      const match = html.match(new RegExp(name + "\\s*:\\s*" + pattern));
-      if (!match) throw new Error("包子分类验证方式已变化，请更新配置。");
-      return match[1];
+      get registerWebsite() {
+        return `${self.baseUrl}/user/signup`;
+      },
     };
-    const challengeId = read("challengeId", '"([a-f0-9]{64})"');
-    const ticket = read("ticket", '"([A-Za-z0-9_.-]{20,4096})"');
-    const verifyUrl = read("verifyUrl", '"(/__gatekeeper_challenge/verify)"');
-    const bits = Number(read("difficultyBits", "([0-9]+)"));
-    if (!Number.isInteger(bits) || bits < 1 || bits > 20) {
-      throw new Error("包子分类验证计算量超出支持范围，请稍后重试。");
-    }
-    // 与网站 worker.js 相同：SHA-256("gatekeeper-pow-v1:" + id + ":" + nonce)。
-    // 在 Venera 后台引擎计算，最多 15 秒，避免阻塞界面或无限重试。
-    const nonce = await compute("(" + this.categoryPowSolver.toString() + ")", {
-      challengeId, bits, maxMs: 15000,
-    });
-    // 提交前以 Venera 的原生 SHA-256 再校验一次。
-    const digest = new Uint8Array(Convert.sha256(Convert.encodeUtf8(
-      "gatekeeper-pow-v1:" + challengeId + ":" + nonce
-    )));
-    for (let i = 0; i < bits; i++) {
-      if ((digest[i >> 3] & (128 >> (i & 7))) !== 0) {
-        throw new Error("包子分类验证计算失败，请重试。");
-      }
-    }
-    const verified = await Network.post(this.categoryOrigin + verifyUrl, {
-      ...headers, "Content-Type": "application/json",
-    }, JSON.stringify({ challenge_id: challengeId, ticket, nonce }));
-    let result;
-    try { result = JSON.parse(verified.body); } catch (_) {}
-    if (verified.status !== 200 || !result || result.status !== "passed") {
-      throw new Error("包子分类验证未通过：HTTP " + verified.status + "，请重试并保持网络出口不变。");
-    }
-  }
-
-  // 自包含的 SHA-256 工作量计算函数，供 compute 后台引擎运行。
-  categoryPowSolver = function (config) {
-    if (!/^[a-f0-9]{64}$/.test(config.challengeId) ||
-        !Number.isInteger(config.bits) || config.bits < 1 || config.bits > 20) {
-      throw new Error("无效的包子分类验证参数。");
-    }
-    const k = [
-      0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
-      0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
-      0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
-      0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
-      0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
-      0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
-      0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
-      0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2,
-    ];
-    const initial = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
-    const words = new Int32Array(64);
-    const rotate = (x, n) => (x >>> n) | (x << (32 - n));
-    const compress = (block, state) => {
-      for (let i = 0; i < 16; i++) words[i] = block[i];
-      for (let i = 16; i < 64; i++) {
-        const x = words[i - 15], y = words[i - 2];
-        const s0 = rotate(x, 7) ^ rotate(x, 18) ^ (x >>> 3);
-        const s1 = rotate(y, 17) ^ rotate(y, 19) ^ (y >>> 10);
-        words[i] = (words[i - 16] + s0 + words[i - 7] + s1) | 0;
-      }
-      let [a,b,c,d,e,f,g,h] = state;
-      for (let i = 0; i < 64; i++) {
-        const s1 = rotate(e,6) ^ rotate(e,11) ^ rotate(e,25);
-        const t1 = (h + s1 + ((e & f) ^ (~e & g)) + k[i] + words[i]) | 0;
-        const s0 = rotate(a,2) ^ rotate(a,13) ^ rotate(a,22);
-        const t2 = (s0 + ((a & b) ^ (a & c) ^ (b & c))) | 0;
-        h=g; g=f; f=e; e=(d+t1)|0; d=c; c=b; b=a; a=(t1+t2)|0;
-      }
-      return [(state[0]+a)|0,(state[1]+b)|0,(state[2]+c)|0,(state[3]+d)|0,
-              (state[4]+e)|0,(state[5]+f)|0,(state[6]+g)|0,(state[7]+h)|0];
-    };
-    const prefix = "gatekeeper-pow-v1:" + config.challengeId + ":";
-    const block = new Int32Array(16);
-    for (let i = 0; i < 64; i++) block[i >> 2] |= prefix.charCodeAt(i) << (24 - (i & 3) * 8);
-    const first = compress(block, initial);
-    const tail = prefix.slice(64);
-    const deadline = Date.now() + Math.min(Math.max(Number(config.maxMs) || 15000, 1), 15000);
-    for (let nonce = 0; nonce < 10000000; nonce++) {
-      if ((nonce & 1023) === 0 && Date.now() >= deadline) {
-        throw new Error("包子分类验证计算超时，请重试。");
-      }
-      block.fill(0);
-      const text = tail + nonce;
-      for (let i = 0; i < text.length; i++) block[i >> 2] |= text.charCodeAt(i) << (24 - (i & 3) * 8);
-      block[text.length >> 2] |= 0x80 << (24 - (text.length & 3) * 8);
-      block[15] = (64 + text.length) * 8;
-      const hash = compress(block, first);
-      if ((hash[0] >>> (32 - config.bits)) === 0) return String(nonce);
-    }
-    throw new Error("包子分类验证未完成，请重试。");
-  };
-
+  })();
 
   /// 解析漫画列表
   parseComic(e) {
-    let url = e.querySelector("a").attributes["href"];
-    let id = url.split("/").pop();
-    let title = e.querySelector("h3").text.trim();
-    let cover = e.querySelector("a > amp-img").attributes["src"];
-    let tags = e.querySelectorAll("div.tabs > span").map((e) => e.text.trim());
-    let description = e.querySelector("small").text.trim();
+    const link = e.querySelector("a");
+    const href = link && link.attributes ? link.attributes["href"] : "";
+    if (!href) return null;
+    const id = href.split("/").filter(Boolean).pop();
+    if (!id) return null;
+    const titleEl = e.querySelector("h3");
+    const title = titleEl && titleEl.text ? titleEl.text.trim() : "";
+    const imgEl = e.querySelector("a > amp-img") || e.querySelector("amp-img");
+    const cover = imgEl && imgEl.attributes ? (imgEl.attributes["src"] || "") : "";
+    const tags = (e.querySelectorAll("div.tabs > span") || [])
+      .map((node) => (node && node.text ? node.text.trim() : ""))
+      .filter(Boolean);
+    const descEl = e.querySelector("small");
+    const description = descEl && descEl.text ? descEl.text.trim() : "";
     return {
       id: id,
       title: title,
@@ -295,10 +345,12 @@ class Baozi extends ComicSource {
   parseJsonComic(e) {
     return {
       id: e.comic_id,
-      title: e.name,
-      subTitle: e.author,
-      cover: `https://static-tw.baozimh.com/cover/${e.topic_img}?w=285&h=375&q=100`,
-      tags: e.type_names,
+      title: e.name || "",
+      subTitle: e.author || "",
+      cover: e.topic_img
+        ? `https://static-tw.baozimh.com/cover/${e.topic_img}?w=285&h=375&q=100`
+        : "",
+      tags: Array.isArray(e.type_names) ? e.type_names : [],
     };
   }
 
@@ -314,15 +366,20 @@ class Baozi extends ComicSource {
       type: "singlePageWithMultiPart",
 
       load: async () => {
-        const res = await this.fetchProtected(this.categoryOrigin + "/");
+        const { res } = await this.requestWithFailover("/", {
+          validator: (body) => typeof body === "string" && body.includes("comics-card"),
+        });
         let document = new HtmlDocument(res.body);
         let parts = document.querySelectorAll("div.index-recommend-items");
         let result = {};
         for (let part of parts) {
-          let title = part.querySelector("div.catalog-title").text.trim();
+          let titleEl = part.querySelector(".catalog-title");
+          let title = titleEl && titleEl.text ? titleEl.text.trim() : "";
+          if (!title) continue;
           let comics = part
             .querySelectorAll("div.comics-card")
-            .map((e) => this.parseComic(e));
+            .map((e) => this.parseComic(e))
+            .filter(Boolean);
           if (comics.length > 0) {
             result[title] = comics;
           }
@@ -419,21 +476,27 @@ class Baozi extends ComicSource {
   /// 分类漫画页面, 即点击分类标签后进入的页面
   categoryComics = {
     load: async (category, param, options, page) => {
-      const params = {
-        type: param || "all",
-        region: options[0] || "all",
-        state: options[1] || "all",
-        filter: "*",
-        page,
-        limit: 36,
-        language: this.lang,
-        __amp_source_origin: this.categoryOrigin,
-      };
-      const query = Object.keys(params).map((key) =>
-        encodeURIComponent(key) + "=" + encodeURIComponent(params[key])
-      ).join("&");
-      const json = await this.fetchCategory(
-        this.categoryOrigin + "/api/bzmhq/amp_comic_list?" + query
+      const { json } = await this.requestWithFailover(
+        (origin) => {
+          const params = {
+            type: param || "all",
+            region: (options && options[0]) || "all",
+            state: (options && options[1]) || "all",
+            filter: "*",
+            page,
+            limit: 36,
+            language: this.lang,
+            __amp_source_origin: origin,
+          };
+          const query = Object.keys(params)
+            .map((key) => encodeURIComponent(key) + "=" + encodeURIComponent(params[key]))
+            .join("&");
+          return `/api/bzmhq/amp_comic_list?${query}`;
+        },
+        {
+          expectJson: true,
+          validator: (j) => j && Array.isArray(j.items),
+        }
       );
       let maxPage = null;
       if (!json.next) {
@@ -458,13 +521,21 @@ class Baozi extends ComicSource {
   /// 搜索
   search = {
     load: async (keyword, options, page) => {
-      const res = await this.fetchProtected(
-        `${this.categoryOrigin}/search?q=${encodeURIComponent(keyword)}`
+      const q = String(keyword || "").trim();
+      if (!q) {
+        return { comics: [], maxPage: 1 };
+      }
+      const { res } = await this.requestWithFailover(
+        `/search?q=${encodeURIComponent(q)}`,
+        {
+          validator: (body) => typeof body === "string" && body.includes("<html"),
+        }
       );
       let document = new HtmlDocument(res.body);
       let comics = document
         .querySelectorAll("div.comics-card")
-        .map((e) => this.parseComic(e));
+        .map((e) => this.parseComic(e))
+        .filter(Boolean);
       return {
         comics: comics,
         maxPage: 1,
@@ -481,57 +552,64 @@ class Baozi extends ComicSource {
     multiFolder: false,
     /// 添加或者删除收藏
     addOrDelFavorite: async (comicId, folderId, isAdding) => {
-      if (!isAdding) {
-        let res = await Network.post(
-          `${this.baseUrl}/user/operation_v2?op=del_bookmark&comic_id=${comicId}`
-        );
-        if (!res.status || res.status >= 400) {
-          throw "Invalid status code: " + res.status;
-        }
-        return "ok";
-      } else {
-        let res = await Network.post(
-          `${this.baseUrl}/user/operation_v2?op=set_bookmark&comic_id=${comicId}&chapter_slot=0`
-        );
-        if (!res.status || res.status >= 400) {
-          throw "Invalid status code: " + res.status;
-        }
-        return "ok";
+      const path = !isAdding
+        ? `/user/operation_v2?op=del_bookmark&comic_id=${encodeURIComponent(comicId)}`
+        : `/user/operation_v2?op=set_bookmark&comic_id=${encodeURIComponent(comicId)}&chapter_slot=0`;
+      const { res } = await this.requestWithFailover(path, { method: "POST" });
+      if (this.isSigninPage(res.body)) {
+        throw "未登录或登录已失效，请重新登录账号";
       }
+      return "ok";
     },
     // 加载收藏夹, 仅当multiFolder为true时有效
     // 当comicId不为null时, 需要同时返回包含该漫画的收藏夹
     loadFolders: null,
     /// 加载漫画
     loadComics: async (page, folder) => {
-      let res = await Network.get(`${this.baseUrl}/user/my_bookshelf`);
-      if (res.status !== 200) {
-        throw "Invalid status code: " + res.status;
+      const { res } = await this.requestWithFailover("/user/my_bookshelf", {
+        validator: (body) => typeof body === "string" && body.length > 0,
+      });
+      if (this.isSigninPage(res.body)) {
+        throw "未登录或登录已失效，请重新登录账号";
       }
       let document = new HtmlDocument(res.body);
-      function parseComic(e) {
-        let title = e.querySelector("h4 > a").text.trim();
-        let url = e.querySelector("h4 > a").attributes["href"];
-        let id = url.split("/").pop();
-        let author = e
-          .querySelector("div.info > ul")
-          .children[1].text.split("：")[1]
-          .trim();
-        let description = e
-          .querySelector("div.info > ul")
-          .children[4].children[0].text.trim();
+      const parseBookshelfComic = (e) => {
+        let linkEl = e.querySelector("h4 > a");
+        if (!linkEl) return null;
+        let title = (linkEl.text || "").trim();
+        let url = (linkEl.attributes && linkEl.attributes["href"]) || "";
+        let id = url.split("/").filter(Boolean).pop() || "";
+        if (!id) return null;
 
+        let author = "";
+        let description = "";
+        let ul = e.querySelector("div.info > ul");
+        if (ul && ul.children) {
+          for (let j = 0; j < ul.children.length; j++) {
+            let text = (ul.children[j].text || "").trim();
+            if (!author && text.includes("作者")) {
+              let parts = text.split(/[：:]/);
+              author = parts.length > 1 ? parts[parts.length - 1].trim() : text;
+            }
+            if (!description && (text.includes("最新") || text.includes("章节") || text.includes("章節"))) {
+              description = text;
+            }
+          }
+        }
+        let imgEl = e.querySelector("amp-img");
+        let cover = imgEl && imgEl.attributes ? (imgEl.attributes["src"] || "") : "";
         return {
           id: id,
           title: title,
           subTitle: author,
           description: description,
-          cover: e.querySelector("amp-img").attributes["src"],
+          cover: cover,
         };
-      }
+      };
       let comics = document
         .querySelectorAll("div.bookshelf-items")
-        .map((e) => parseComic(e));
+        .map(parseBookshelfComic)
+        .filter(Boolean);
       return {
         comics: comics,
         maxPage: 1,
@@ -539,34 +617,67 @@ class Baozi extends ComicSource {
     },
   };
 
+  rewriteChapterImageUrl(rawUrl) {
+    let imgUrl = String(rawUrl || "").trim();
+    if (!imgUrl) return "";
+    if (imgUrl.startsWith("//")) {
+      imgUrl = "https:" + imgUrl;
+    }
+    const match = imgUrl.match(/^(https?:\/\/)?([^/\s:]+)(:\d+)?(\/[a-z]comic\/.*)/);
+    if (!match) return imgUrl;
+
+    let cdnSetting = "";
+    try {
+      cdnSetting = String(this.loadSetting("cdn_domains") || "").trim();
+    } catch (_) {}
+    if (Baozi.DEAD_CDN_DOMAINS.includes(cdnSetting)) {
+      cdnSetting = "";
+    }
+
+    let quality = this.settings.image_quality.default;
+    try {
+      const savedQuality = this.loadSetting("image_quality");
+      if (savedQuality !== undefined && savedQuality !== null) {
+        quality = String(savedQuality).trim();
+      }
+    } catch (_) {}
+
+    const protocol = match[1] || "https://";
+    const domain = cdnSetting || match[2];
+    const port = cdnSetting ? "" : (match[3] || "");
+    return `${protocol}${domain}${port}${quality}${match[4]}`;
+  }
+
   /// 单个漫画相关
   comic = {
     // 加载漫画信息
     loadInfo: async (id) => {
-      let res = await Network.get(`${this.baseUrl}/comic/${id}`);
-      if (res.status !== 200) {
-        throw "Invalid status code: " + res.status;
-      }
+      const { res } = await this.requestWithFailover(`/comic/${id}`, {
+        validator: (body) =>
+          typeof body === "string" && body.includes("comics-detail__title"),
+      });
       let document = new HtmlDocument(res.body);
 
-      let title = document.querySelector("h1.comics-detail__title").text.trim();
-      let cover = document.querySelector("div.l-content > div > div > amp-img")
-        .attributes["src"];
-      let author = document
-        .querySelector("h2.comics-detail__author")
-        .text.trim();
-      let tags = document
-        .querySelectorAll("div.tag-list > span")
-        .map((e) => e.text.trim());
-      tags = [...tags.filter((e) => e !== "")];
+      let titleEl = document.querySelector(".comics-detail__title");
+      let title = titleEl && titleEl.text ? titleEl.text.trim() : "";
+      let coverEl =
+        document.querySelector("div.l-content > div > div > amp-img") ||
+        document.querySelector("div.l-content amp-img") ||
+        document.querySelector("amp-img");
+      let cover = coverEl && coverEl.attributes ? (coverEl.attributes["src"] || "") : "";
+      let authorEl = document.querySelector(".comics-detail__author");
+      let author = authorEl && authorEl.text ? authorEl.text.trim() : "";
+      let tags = (document.querySelectorAll("div.tag-list > span") || [])
+        .map((e) => (e && e.text ? e.text.trim() : ""))
+        .filter((e) => e !== "");
+
       let updateTime = document
         .querySelector("div.supporting-text > div > span > em")
-        ?.text.trim()
+        ?.text?.trim()
         .replace("(", "")
         .replace(")", "");
       if (!updateTime) {
         const getLastChapterText = () => {
-          // 合并所有章节容器（处理可能存在多个列表的情况）
           const containers = [
             ...document.querySelectorAll(
               "#chapter-items, #chapters_other_list"
@@ -574,105 +685,178 @@ class Baozi extends ComicSource {
           ];
           let allChapters = [];
           containers.forEach((container) => {
-            const chapters = container.querySelectorAll(".comics-chapters > a");
-            allChapters.push(...Array.from(chapters));
+            const chs = container.querySelectorAll(".comics-chapters > a");
+            allChapters.push(...Array.from(chs));
           });
           const lastChapter = allChapters[allChapters.length - 1];
           return (
-            lastChapter?.querySelector("div > span")?.text.trim() ||
+            lastChapter?.querySelector("div > span")?.text?.trim() ||
             "暂无更新信息"
           );
         };
         updateTime = getLastChapterText();
       }
-      let description = document
-        .querySelector("p.comics-detail__desc")
-        .text.trim();
+
+      let descEl = document.querySelector(".comics-detail__desc");
+      let description = descEl && descEl.text ? descEl.text.trim() : "";
+
       let chapters = new Map();
-      let i = 0;
-      for (let c of document.querySelectorAll(
-        "div#chapter-items > div.comics-chapters > a > div > span"
+      let fallbackIdx = 0;
+      const addChapterAnchor = (anchor) => {
+        if (!anchor) return;
+        const span = anchor.querySelector("div > span") || anchor.querySelector("span");
+        const chTitle = (span && span.text ? span.text : anchor.text || "").trim();
+        if (!chTitle) return;
+        const href = (anchor.attributes && anchor.attributes["href"]) || "";
+        const secMatch = href.match(/[?&]section_slot=(\d+)/);
+        const slotMatch = href.match(/[?&]chapter_slot=(\d+)/);
+        let key;
+        if (slotMatch) {
+          const sec = secMatch ? secMatch[1] : "0";
+          key = sec === "0" ? slotMatch[1] : `${sec}_${slotMatch[1]}`;
+        } else {
+          key = fallbackIdx.toString();
+        }
+        chapters.set(key, chTitle);
+        fallbackIdx++;
+      };
+
+      for (let a of document.querySelectorAll(
+        "div#chapter-items > div.comics-chapters > a"
       )) {
-        chapters.set(i.toString(), c.text.trim());
-        i++;
+        addChapterAnchor(a);
       }
-      for (let c of document.querySelectorAll(
-        "div#chapters_other_list > div.comics-chapters > a > div > span"
+      for (let a of document.querySelectorAll(
+        "div#chapters_other_list > div.comics-chapters > a"
       )) {
-        chapters.set(i.toString(), c.text.trim());
-        i++;
+        addChapterAnchor(a);
       }
-      if (i === 0) {
-        // 将倒序的最新章节反转
-        const spans = Array.from(
-          document.querySelectorAll("div.comics-chapters > a > div > span")
+      if (chapters.size === 0) {
+        // 短篇漫画页面无 #chapter-items 时，倒序章节列表反转为正序
+        const anchors = Array.from(
+          document.querySelectorAll("div.comics-chapters > a")
         ).reverse();
-        for (let c of spans) {
-          chapters.set(i.toString(), c.text.trim());
-          i++;
+        for (let a of anchors) {
+          addChapterAnchor(a);
         }
       }
+
       let recommend = [];
       for (let c of document.querySelectorAll("div.recommend--item")) {
         if (c.querySelectorAll("div.tag-comic").length > 0) {
-          let title = c.querySelector("span").text.trim();
-          let cover = c.querySelector("amp-img").attributes["src"];
-          let url = c.querySelector("a").attributes["href"];
-          let id = url.split("/").pop();
+          let rTitleEl = c.querySelector("span");
+          let rCoverEl = c.querySelector("amp-img");
+          let rLinkEl = c.querySelector("a");
+          let rHref = rLinkEl && rLinkEl.attributes ? rLinkEl.attributes["href"] : "";
+          let rId = rHref ? rHref.split("/").filter(Boolean).pop() : "";
+          if (!rId) continue;
           recommend.push({
-            id: id,
-            title: title,
-            cover: cover,
+            id: rId,
+            title: rTitleEl && rTitleEl.text ? rTitleEl.text.trim() : "",
+            cover: rCoverEl && rCoverEl.attributes ? (rCoverEl.attributes["src"] || "") : "",
           });
         }
       }
-      // updateTime 将 Y年 M月 D日 转化为 Y-M-D
-      let updateDate = updateTime
+
+      let updateDate = String(updateTime || "")
         .replace(/年/g, "-")
         .replace(/月/g, "-")
         .replace(/日/g, "");
+
+      const tagMap = {};
+      if (author) tagMap["作者"] = [author];
+      if (tags.length > 0) tagMap["标签"] = tags;
 
       return new ComicDetails({
         title: title,
         cover: cover,
         description: description,
-        tags: {
-          作者: [author],
-          标签: tags,
-        },
+        tags: tagMap,
         chapters: chapters,
         recommend: recommend,
         updateTime: updateDate,
       });
     },
+
     loadEp: async (comicId, epId) => {
+      const slotKey = String(epId).includes("_") ? String(epId) : `0_${epId}`;
       const images = [];
+      const seen = new Set();
+      const pushImage = (rawUrl) => {
+        const rewritten = this.rewriteChapterImageUrl(rawUrl);
+        if (rewritten && !seen.has(rewritten)) {
+          seen.add(rewritten);
+          images.push(rewritten);
+        }
+      };
 
-      // App版链接
-      let currentPageUrl = `https://appcn.baozimh.com/baozimhapp/comic/chapter/${comicId}/0_${epId}.html`;
+      // 1. 优先使用 App 端接口（单次请求返回完整章节图片）
+      try {
+        const appUrl = `https://appcn.baozimh.com/baozimhapp/comic/chapter/${comicId}/${slotKey}.html`;
+        const res = await Network.get(appUrl, {
+          "User-Agent": Baozi.BROWSER_UA,
+          Referer: "https://appcn.baozimh.com/",
+        });
+        if (res && res.status === 200 && res.body) {
+          const doc = new HtmlDocument(res.body);
+          const imageNodes = doc.querySelectorAll(".comic-contain > .chapter-img");
+          imageNodes.forEach((imgNode) => {
+            const imgEl = imgNode.querySelector(".comic-contain__item");
+            const imgUrl =
+              imgEl && imgEl.attributes
+                ? (imgEl.attributes["data-src"] || imgEl.attributes["src"])
+                : "";
+            if (imgUrl) pushImage(imgUrl);
+          });
+        }
+      } catch (_) {}
 
-      const res = await Network.get(currentPageUrl);
-      if (res.status !== 200) {
-        throw `Invalid status code: ${res.status}`;
+      // 2. 若 App 接口失败或未解析出图片，自动回退到镜像网页分页拉取
+      if (images.length === 0) {
+        let nextPath = `/comic/chapter/${comicId}/${slotKey}.html`;
+        const visited = new Set();
+        for (let pageGuard = 0; pageGuard < 30 && nextPath && !visited.has(nextPath); pageGuard++) {
+          visited.add(nextPath);
+          const { res } = await this.requestWithFailover(nextPath, {
+            validator: (body) => typeof body === "string" && body.includes("comic-contain"),
+          });
+          const doc = new HtmlDocument(res.body);
+          const ampImgs = doc.querySelectorAll(".comic-contain amp-img");
+          ampImgs.forEach((imgEl) => {
+            const src =
+              imgEl && imgEl.attributes
+                ? (imgEl.attributes["src"] || imgEl.attributes["data-src"])
+                : "";
+            if (src && /\/[a-z]comic\//.test(src)) pushImage(src);
+          });
+
+          // 查找同章节下一页（如 0_0_2.html -> 0_0_3.html）
+          let foundNext = null;
+          const nextNum = pageGuard + 2;
+          const exactNextPattern = new RegExp(`(/comic/chapter/[^?#"]*/${slotKey}_${nextNum}\\.html)`);
+          const anySubPattern = new RegExp(`(/comic/chapter/[^?#"]*/${slotKey}_\\d+\\.html)`, "g");
+          const nextLink = doc.querySelector("a#next-chapter");
+          const nextHref = nextLink && nextLink.attributes ? nextLink.attributes["href"] : "";
+          const exactMatch = String(nextHref).match(exactNextPattern) || String(res.body).match(exactNextPattern);
+          if (exactMatch && !visited.has(exactMatch[1])) {
+            foundNext = exactMatch[1];
+          } else {
+            let m;
+            while ((m = anySubPattern.exec(String(res.body)))) {
+              if (!visited.has(m[1])) {
+                foundNext = m[1];
+                break;
+              }
+            }
+          }
+          nextPath = foundNext;
+        }
       }
 
-      const doc = new HtmlDocument(res.body);
-
-      // 解析当前页图片(App 版)
-      const imageNodes = doc.querySelectorAll(".comic-contain > .chapter-img");
-      imageNodes.forEach((imgNode) => {
-        let imgUrl = imgNode.querySelector(".comic-contain__item")?.attributes?.["data-src"];
-        if (imgUrl) {
-          const match = imgUrl.match(/^(https?:\/\/)?([^/\s:]+)(:\d+)?(\/[a-z]comic\/.*)/);
-          if (match) {
-            const domain = this.loadSetting("cdn_domains") === "" ? match[2] : this.loadSetting("cdn_domains");
-            imgUrl = `${match[1]}${domain}${this.loadSetting("image_quality")}${match[4]}`;
-          }
-          images.push(imgUrl);
-        }
-      });
+      if (images.length === 0) {
+        throw "未能加载章节图片，请稍后重试或切换主域名/图床。";
+      }
       return { images: images };
     },
   };
 }
-

@@ -1,7 +1,7 @@
 class ShonenJumpPlus extends ComicSource {
   name = "少年ジャンプ＋";
   key = "shonen_jump_plus";
-  version = "1.1.1";
+  version = "1.1.2";
   minAppVersion = "1.2.1";
   url =
     "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/shonen_jump_plus.js";
@@ -10,14 +10,14 @@ class ShonenJumpPlus extends ComicSource {
   bearerToken = null;
   userAccountId = null;
   tokenExpiry = 0;
-  latestVersion = "4.0.24";
+  latestVersion = "4.0.43";
 
   get headers() {
     return {
       "Origin": "https://shonenjumpplus.com",
       "Referer": "https://shonenjumpplus.com/",
       "X-Giga-Device-Id": this.deviceId,
-      "User-Agent": `ShonenJumpPlus-Android/${this.latestVersion}`,
+      "User-Agent": `ShonenJumpPlus-Android/${this.latestVersion} (Android 13)`,
     };
   }
 
@@ -32,14 +32,19 @@ class ShonenJumpPlus extends ComicSource {
   }
 
   async init() {
-    const url = "https://apps.apple.com/jp/app/id875750302";
-
-    const resp = await Network.get(url);
-
-    const match = resp.body.match(/whats-new__latest__version">[^<]*?([\d.]+)</);
-
-    if (match && match[1]) {
-      this.latestVersion = match[1];
+    try {
+      const resp = await Network.get(
+        "https://itunes.apple.com/lookup?id=875750302&country=jp",
+      );
+      if (resp.status === 200 && resp.body) {
+        const data = JSON.parse(resp.body);
+        const ver = data?.results?.[0]?.version;
+        if (typeof ver === "string" && /^\d+(?:\.\d+)+$/.test(ver.trim())) {
+          this.latestVersion = ver.trim();
+        }
+      }
+    } catch (_) {
+      // Keep fallback latestVersion when iTunes Lookup is unreachable.
     }
   }
 
@@ -284,9 +289,15 @@ class ShonenJumpPlus extends ComicSource {
       this.headers,
       "",
     );
+    if (response.status !== 200) {
+      throw `获取访问令牌失败: HTTP ${response.status}`;
+    }
     const { access_token, user_account_id } = JSON.parse(
       response.body,
     );
+    if (!access_token) {
+      throw "获取访问令牌失败: 响应缺少 access_token";
+    }
     this.bearerToken = access_token;
     this.userAccountId = user_account_id;
     this.tokenExpiry = Date.now() + 3600000;

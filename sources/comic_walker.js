@@ -1,14 +1,14 @@
 class ComicWalker extends ComicSource {
   name = "カドコミ";
   key = "comic_walker";
-  version = "1.0.1";
+  version = "1.0.2";
   minAppVersion = "1.6.0";
   url =
     "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/comic_walker.js";
 
   api_key = "ytBrdQ2ZYdRQguqEusVLxQVUgakNnVht";
 
-  latestVersion = "1.4.13";
+  latestVersion = "1.7.0";
 
   api_base = "https://mobileapp.comic-walker.com";
 
@@ -38,51 +38,68 @@ class ComicWalker extends ComicSource {
   }
 
   async request(url, headers, method = "GET", data) {
-    let response;
-    if (method === "GET") {
-      response = await Network.get(url, headers);
-    } else if (method === "POST") {
-      response = await Network.post(url, headers, data);
-    } else {
-      throw new Error(`Unsupported method: ${method}`);
+    const send = async (reqHeaders) => {
+      if (method === "GET") {
+        return await Network.get(url, reqHeaders);
+      } else if (method === "POST") {
+        return await Network.post(url, reqHeaders, data);
+      } else {
+        throw new Error(`Unsupported method: ${method}`);
+      }
+    };
+
+    const parseResponse = (raw) => {
+      if (raw.status === 204) {
+        return raw;
+      }
+      let parsed = null;
+      try {
+        parsed = JSON.parse(raw.body);
+      } catch (_) {
+        if (raw.status === 403) {
+          throw new Error("HTTP 403 Forbidden（カドコミ 接口仅支持日本 IP，请切换日本节点后重试）");
+        }
+        throw new Error(`Invalid response (HTTP ${raw.status})`);
+      }
+      return parsed;
+    };
+
+    let raw = await send(headers);
+    if (raw.status === 204) {
+      return raw;
     }
-    if (
-      response.status === 204
-    ) {
-      return response;
-    }
-    response = JSON.parse(response.body);
+    let response = parseResponse(raw);
     if (
       response.code === "invalid_request_parameter" ||
       response.code === "free_daily_reward_quota_exceeded" ||
       response.code === "unauthorized"
     ) {
       await this.refreshToken();
-      if (method === "GET") {
-        response = await Network.get(url, this.headers);
-      } else if (method === "POST") {
-        response = await Network.post(url, this.headers, data);
-      } else {
-        throw new Error(`Unsupported method: ${method}`);
+      raw = await send(this.headers);
+      if (raw.status === 204) {
+        return raw;
       }
-      if (
-        response.status === 204
-      ) {
-        return response;
-      }
-      response = JSON.parse(response.body);
+      response = parseResponse(raw);
+    }
+    if (raw.status >= 400) {
+      throw new Error(`HTTP ${raw.status}: ${response?.message || response?.code || "Request failed"}`);
     }
     return response;
   }
 
   async init() {
-    const itunes_api = "https://itunes.apple.com/lookup?bundleId=jp.co.bookwalker.cwapp.ios&country=jp";
-
-    const resp = await Network.get(itunes_api);
-
-    if (resp.status == 200) {
-      const response = JSON.parse(resp.body);
-      this.latestVersion = response.version;
+    try {
+      const itunes_api = "https://itunes.apple.com/lookup?bundleId=jp.co.bookwalker.cwapp.ios&country=jp";
+      const resp = await Network.get(itunes_api);
+      if (resp.status == 200 && resp.body) {
+        const response = JSON.parse(resp.body);
+        const ver = response?.results?.[0]?.version;
+        if (typeof ver === "string" && /^\d+(?:\.\d+)+$/.test(ver.trim())) {
+          this.latestVersion = ver.trim();
+        }
+      }
+    } catch (_) {
+      // Keep fallback latestVersion when iTunes Lookup is unavailable.
     }
 
     try {

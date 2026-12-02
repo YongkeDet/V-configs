@@ -7,7 +7,7 @@ class Wnacg extends ComicSource {
     // unique id of the source
     key = "wnacg"
 
-    version = "1.0.6"
+    version = "1.0.7"
 
     minAppVersion = "1.0.0"
 
@@ -94,9 +94,9 @@ class Wnacg extends ComicSource {
         let domains = []
 
         try {
-            let res = await fetch(url)
+            let res = await Network.get(url, {})
             if (res.status == 200) {
-                let html = await res.text()
+                let html = res.body
                 let document = new HtmlDocument(html)
                 // 提取所有链接
                 let links = document.querySelectorAll("a[href]")
@@ -165,15 +165,23 @@ class Wnacg extends ComicSource {
     }
 
     parseComic(c) {
-        let link = c.querySelector("div.pic_box > a").attributes["href"];
-        let id = RegExp("(?<=-aid-)[0-9]+").exec(link)[0];
-        let image =
-            c.querySelector("div.pic_box > a > img").attributes["src"];
-        image = `https:${image}`;
-        let name = c.querySelector("div.info > div.title > a").text;
-        let info = c.querySelector("div.info > div.info_col").text.trim();
-        info = info.replaceAll('\n', '');
-        info = info.replaceAll('\t', '');
+        let linkEl = c.querySelector("div.pic_box > a");
+        let imgEl = c.querySelector("div.pic_box > a > img");
+        let titleEl = c.querySelector("div.info > div.title > a");
+        if (!linkEl || !imgEl || !titleEl) return null;
+        let link = linkEl.attributes["href"] || "";
+        let idMatch = RegExp("(?<=-aid-)[0-9]+").exec(link);
+        if (!idMatch) return null;
+        let id = idMatch[0];
+        let image = imgEl.attributes["src"] || imgEl.attributes["data-original"] || "";
+        if (image.startsWith("//")) {
+            image = `https:${image}`;
+        } else if (image && !image.startsWith("http")) {
+            image = `${this.baseUrl}${image.startsWith("/") ? "" : "/"}${image}`;
+        }
+        let name = titleEl.text.trim();
+        let infoEl = c.querySelector("div.info > div.info_col");
+        let info = infoEl ? infoEl.text.trim().replaceAll('\n', '').replaceAll('\t', '') : "";
         return new Comic({
             id: id,
             title: name,
@@ -206,29 +214,46 @@ class Wnacg extends ComicSource {
                     throw `Invalid Status Code ${res.status}`
                 }
                 let document = new HtmlDocument(res.body)
-                let titleBlocks = document.querySelectorAll("div.title_sort");
-                let comicBlocks = document.querySelectorAll("div.bodywrap");
-                if (titleBlocks.length !== comicBlocks.length) {
-                    throw "Invalid Page"
-                }
-                let result = []
-                for (let i = 0; i < titleBlocks.length; i++) {
-                    let title = titleBlocks[i].querySelector("div.title_h2").text.replaceAll(/\s+/g, '')
-                    let link = titleBlocks[i].querySelector("div.r > a").attributes["href"]
-                    let comics = []
-                    let comicBlock = comicBlocks[i]
-                    let comicElements = comicBlock.querySelectorAll("div.gallary_wrap > ul.cc > li")
-                    for (let comicElement of comicElements) {
-                        comics.push(this.parseComic(comicElement))
+                try {
+                    let titleBlocks = document.querySelectorAll("div.title_sort")
+                        .filter((el) => el.querySelector("div.title_h2") !== null);
+                    let comicBlocks = document.querySelectorAll("div.bodywrap")
+                        .filter((el) => el.querySelector("div.gallary_wrap") !== null);
+                    let pairCount = Math.min(titleBlocks.length, comicBlocks.length);
+                    if (pairCount === 0) {
+                        throw "Invalid Page"
                     }
-                    result.push({
-                        title: title,
-                        comics: comics,
-                        viewMore: `category:${title}@${link}`
-                    })
+                    let result = []
+                    for (let i = 0; i < pairCount; i++) {
+                        let titleEl = titleBlocks[i].querySelector("div.title_h2")
+                        let title = titleEl ? titleEl.text.replaceAll(/\s+/g, '') : `分區 ${i + 1}`
+                        let linkEl = titleBlocks[i].querySelector("div.r > a")
+                        let link = linkEl ? linkEl.attributes["href"] : null
+                        let comics = []
+                        let comicBlock = comicBlocks[i]
+                        let comicElements = comicBlock.querySelectorAll("div.gallary_wrap > ul.cc > li")
+                        for (let comicElement of comicElements) {
+                            let parsed = this.parseComic(comicElement)
+                            if (parsed) comics.push(parsed)
+                        }
+                        if (comics.length > 0) {
+                            let part = {
+                                title: title,
+                                comics: comics,
+                            }
+                            if (link) {
+                                part.viewMore = `category:${title}@${link}`
+                            }
+                            result.push(part)
+                        }
+                    }
+                    if (result.length === 0) {
+                        throw "Invalid Page"
+                    }
+                    return result
+                } finally {
+                    document.dispose()
                 }
-                document.dispose()
-                return result
             }
         }
     ]
@@ -816,7 +841,7 @@ class Wnacg extends ComicSource {
             'Domain Selection': '域名選擇',
             'Custom Domain': '自定義域名',
             'Custom domain is not set': '未設置自定義域名',
-            'Selected domain is unavailable': '所選域名不可用，請先刷新域名列表',
+            'Selected domain is unavailable': '所選域名不可用，请先刷新域名列表',
             'Day': '日',
             'Week': '周',
             'Month': '月',

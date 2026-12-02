@@ -57,14 +57,14 @@ function assertSiteAccessible(res, url) {
   const body = String(res.body || "");
   if (
     Number(res.status) === 403 &&
-    /the\s+region\s+has\s+been\s+denied/i.test(body)
+    (/the\s+region\s+has\s+been\s+denied/i.test(body) || /当前区域禁止访问|地区禁止访问|区域限制/.test(body))
   ) {
     throw new Error(
-      `爱看漫拒绝了当前地区的访问（403）。请在漫画源设置中填写本机可直接访问的官方域名；Cookie 或 User-Agent 无法解除地区封锁。地址：${url}`
+      `爱看漫仅限允许地区 IP 访问（403 地区限制）。请关闭海外代理、切换直连/国内节点后重试，或在漫画源设置中切换官方域名。地址：${url}`
     );
   }
   if (Number(res.status) === 403) {
-    throw new Error(`爱看漫反爬校验未通过（403）：${url}`);
+    throw new Error(`爱看漫反爬校验或访问被拒绝（403）：${url}`);
   }
   if (res.status && (Number(res.status) < 200 || Number(res.status) >= 400)) {
     throw new Error(`爱看漫请求失败（HTTP ${res.status}）：${url}`);
@@ -713,7 +713,7 @@ class Ikm extends ComicSource {
   // 基础配置
   name = "爱看漫";
   key = "ikmmh";
-  version = "1.0.6";
+  version = "1.0.7";
   minAppVersion = "1.0.0";
   url = "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/ikmmh.js";
   // 常量定义
@@ -749,16 +749,38 @@ class Ikm extends ComicSource {
     "X-Requested-With": "XMLHttpRequest",
   };
   settings = {
+    domain_preset: {
+      title: "官方线路选择（仅限允许地区直连）",
+      type: "select",
+      options: [
+        { value: "https://www.ikmmh.com", text: "主站 (www.ikmmh.com)" },
+        { value: "https://ymcdnyfqdapp.ikmmh.com", text: "移动App线路 (ymcdnyfqdapp.ikmmh.com)" },
+        { value: "custom", text: "自定义（使用下方站点地址）" },
+      ],
+      default: "https://www.ikmmh.com",
+    },
     base_url: {
-      title: "站点地址（必须能在本机浏览器直接访问）",
+      title: "自定义站点地址（必须能在本机直接访问）",
       type: "input",
       validator: "^https?://[^/]+/?$",
       default: "https://www.ikmmh.com",
     },
   };
+  syncBaseUrl() {
+    let preset = this.loadSetting("domain_preset");
+    let customUrl = this.loadSetting("base_url") || this.settings.base_url.default;
+    let chosen = (preset && preset !== "custom") ? preset : customUrl;
+    if (typeof chosen === "string" && chosen.trim()) {
+      let normalized = chosen.trim().replace(/\/+$/, "");
+      if (!/^https?:\/\//i.test(normalized)) {
+        normalized = `https://${normalized}`;
+      }
+      Ikm.baseUrl = normalized;
+    }
+    return Ikm.baseUrl;
+  }
   init() {
-    let baseUrl = this.loadSetting("base_url") || this.settings.base_url.default;
-    Ikm.baseUrl = String(baseUrl).trim().replace(/\/+$/, "");
+    this.syncBaseUrl();
   }
   // 统一缩略图加载配置
   static thumbConfig = (url) => ({
@@ -771,23 +793,14 @@ class Ikm extends ComicSource {
   account = {
     login: async (account, pwd) => {
       try {
-        let res = await Network.post(
+        this.syncBaseUrl();
+        let res = await validatorPost(
           `${Ikm.baseUrl}/api/user/userarr/login`,
           Ikm.jsonHead,
-          `user=${account}&pass=${pwd}`
+          `user=${encodeURIComponent(account)}&pass=${encodeURIComponent(pwd)}`
         );
-        if (res.status !== 200)
-          throw new Error(`登录失败，状态码：${res.status}`);
 
-        if (needPassValidator(res.body)) {
-          res = await Network.post(
-            `${Ikm.baseUrl}/api/user/userarr/login`,
-            Ikm.jsonHead,
-            `user=${account}&pass=${pwd}`
-          );
-        }
-
-        let data = JSON.parse(res.body);
+        let data = parseJsonResponse(res, "登录接口");
         if (data.code !== 0)
           throw new Error(data.msg || "登录异常");
 
@@ -796,7 +809,10 @@ class Ikm extends ComicSource {
         throw new Error(`登录失败：${err.message}`);
       }
     },
-    logout: () => Network.deleteCookies("www.ikmmh.com"),
+    logout: () => {
+      this.syncBaseUrl();
+      Network.deleteCookies(Ikm.baseUrl);
+    },
     registerWebsite: `${Ikm.baseUrl}/user/register/`,
   };
   // 探索页面
@@ -806,35 +822,34 @@ class Ikm extends ComicSource {
       type: "singlePageWithMultiPart",
       load: async () => {
         try {
-          let res = await Network.get(`${Ikm.baseUrl}/`, Ikm.webHeaders);
-          if (res.status !== 200)
-            throw new Error(`加载探索页面失败，状态码：${res.status}`);
-
-          if (needPassValidator(res.body)) {
-            res = await Network.get(`${Ikm.baseUrl}/`, Ikm.webHeaders);
-          }
+          this.syncBaseUrl();
+          let res = await validatorGet(`${Ikm.baseUrl}/`, Ikm.webHeaders);
 
           let document = new HtmlDocument(res.body);
-          let parseComic = (e) => {
-            let title = e.querySelector("div.title").text.split("~")[0];
-            let cover = e.querySelector("div.thumb_img").attributes["data-src"];
-            let link = `${Ikm.baseUrl}${
-              e.querySelector("a").attributes["href"]
-            }`;
-            return {
-              title,
-              cover,
-              id: link,
+          try {
+            let parseComic = (e) => {
+              let title = e.querySelector("div.title").text.split("~")[0];
+              let cover = e.querySelector("div.thumb_img").attributes["data-src"];
+              let link = `${Ikm.baseUrl}${
+                e.querySelector("a").attributes["href"]
+              }`;
+              return {
+                title,
+                cover,
+                id: link,
+              };
             };
-          };
-          return {
-            "本周推荐": document
-              .querySelectorAll("div.module-good-fir > div.item")
-              .map(parseComic),
-            "今日更新": document
-              .querySelectorAll("div.module-day-fir > div.item")
-              .map(parseComic),
-          };
+            return {
+              "本周推荐": document
+                .querySelectorAll("div.module-good-fir > div.item")
+                .map(parseComic),
+              "今日更新": document
+                .querySelectorAll("div.module-day-fir > div.item")
+                .map(parseComic),
+            };
+          } finally {
+            document.dispose();
+          }
         } catch (err) {
           throw new Error(`探索页面加载失败：${err.message}`);
         }
@@ -924,35 +939,31 @@ class Ikm extends ComicSource {
   categoryComics = {
     load: async (category, param, options, page) => {
       try {
+        this.syncBaseUrl();
         let res;
         if (param) {
-          res = await Network.get(
+          res = await validatorGet(
             `${Ikm.baseUrl}/update/${param}.html`,
             Ikm.webHeaders
           );
-          if (res.status !== 200)
-            throw new Error(`分类请求失败，状态码：${res.status}`);
-
-          if (needPassValidator(res.body)) {
-            res = await Network.get(
-              `${Ikm.baseUrl}/update/${param}.html`,
-              Ikm.webHeaders
-            );
-          }
 
           let document = new HtmlDocument(res.body);
-          let comics = document.querySelectorAll("li.comic-item").map((e) => ({
-            title: e.querySelector("p.title").text.split("~")[0],
-            cover: e.querySelector("img").attributes["src"],
-            id: `${Ikm.baseUrl}${e.querySelector("a").attributes["href"]}`,
-            subTitle: e.querySelector("span.chapter").text,
-          }));
-          return {
-            comics,
-            maxPage: 1
-          };
+          try {
+            let comics = document.querySelectorAll("li.comic-item").map((e) => ({
+              title: e.querySelector("p.title").text.split("~")[0],
+              cover: e.querySelector("img").attributes["src"],
+              id: `${Ikm.baseUrl}${e.querySelector("a").attributes["href"]}`,
+              subTitle: e.querySelector("span.chapter")?.text || "",
+            }));
+            return {
+              comics,
+              maxPage: 1
+            };
+          } finally {
+            document.dispose();
+          }
         } else {
-          res = await Network.post(
+          res = await validatorPost(
             `${Ikm.baseUrl}/api/comic/index/lists`,
             Ikm.jsonHead,
             `area=${options[1]}&tags=${encodeURIComponent(category)}&full=${
@@ -960,18 +971,9 @@ class Ikm extends ComicSource {
             }&page=${page}`
           );
 
-          if (needPassValidator(res.body)) {
-            res = await Network.post(
-              `${Ikm.baseUrl}/api/comic/index/lists`,
-              Ikm.jsonHead,
-              `area=${options[1]}&tags=${encodeURIComponent(category)}&full=${options[0]
-              }&page=${page}`
-            );
-          }
-
-          let resData = JSON.parse(res.body);
+          let resData = parseJsonResponse(res, "分类列表接口");
           return {
-            comics: resData.data.map((e) => ({
+            comics: (resData.data || []).map((e) => ({
               id: `${Ikm.baseUrl}${e.info_url}`,
               title: e.name.split("~")[0],
               subTitle: e.author,
@@ -1028,28 +1030,26 @@ class Ikm extends ComicSource {
   search = {
     load: async (keyword, options, page) => {
       try {
-        let res = await Network.get(
+        this.syncBaseUrl();
+        let res = await validatorGet(
           `${Ikm.baseUrl}/search?searchkey=${encodeURIComponent(keyword)}`,
           Ikm.webHeaders
         );
 
-        if (needPassValidator(res.body)) {
-          res = await Network.get(
-            `${Ikm.baseUrl}/search?searchkey=${encodeURIComponent(keyword)}`,
-            Ikm.webHeaders
-          );
-        }
-
         let document = new HtmlDocument(res.body);
-        return {
-          comics: document.querySelectorAll("li.comic-item").map((e) => ({
-            title: e.querySelector("p.title").text.split("~")[0],
-            cover: e.querySelector("img").attributes["src"],
-            id: `${Ikm.baseUrl}${e.querySelector("a").attributes["href"]}`,
-            subTitle: e.querySelector("span.chapter").text,
-          })),
-          maxPage: 1,
-        };
+        try {
+          return {
+            comics: document.querySelectorAll("li.comic-item").map((e) => ({
+              title: e.querySelector("p.title").text.split("~")[0],
+              cover: e.querySelector("img").attributes["src"],
+              id: `${Ikm.baseUrl}${e.querySelector("a").attributes["href"]}`,
+              subTitle: e.querySelector("span.chapter")?.text || "",
+            })),
+            maxPage: 1,
+          };
+        } finally {
+          document.dispose();
+        }
       } catch (err) {
         throw new Error(`搜索失败：${err.message}`);
       }
@@ -1062,41 +1062,28 @@ class Ikm extends ComicSource {
     multiFolder: false,
     addOrDelFavorite: async (comicId, folderId, isAdding) => {
       try {
+        this.syncBaseUrl();
         let id = comicId.match(/\d+/)[0];
         if (isAdding) {
-          let infoRes = await Network.get(comicId, Ikm.webHeaders);
-
-          if (needPassValidator(infoRes.body)) {
-            infoRes = await Network.get(comicId, Ikm.webHeaders);
-          }
-
-          let name = new HtmlDocument(infoRes.body).querySelector(
-            "meta[property='og:title']"
-          ).attributes["content"];
-          let res = await Network.post(
+          let infoRes = await validatorGet(comicId, Ikm.webHeaders);
+          let doc = new HtmlDocument(infoRes.body);
+          let name = doc.querySelector("meta[property='og:title']").attributes["content"];
+          doc.dispose();
+          let res = await validatorPost(
             `${Ikm.baseUrl}/api/user/bookcase/add`,
             Ikm.jsonHead,
             `articleid=${id}&articlename=${encodeURIComponent(name)}`
           );
-          let data = JSON.parse(res.body);
+          let data = parseJsonResponse(res, "收藏接口");
           if (data.code !== "0") throw new Error(data.msg || "收藏失败");
           return "ok";
         } else {
-          let res = await Network.post(
+          let res = await validatorPost(
             `${Ikm.baseUrl}/api/user/bookcase/del`,
             Ikm.jsonHead,
             `articleid=${id}`
           );
-
-          if (needPassValidator(res.body)) {
-            res = await Network.post(
-              `${Ikm.baseUrl}/api/user/bookcase/del`,
-              Ikm.jsonHead,
-              `articleid=${id}`
-            );
-          }
-
-          let data = JSON.parse(res.body);
+          let data = parseJsonResponse(res, "取消收藏接口");
           if (data.code !== "0") throw new Error(data.msg || "取消收藏失败");
           return "ok";
         }
@@ -1105,37 +1092,33 @@ class Ikm extends ComicSource {
       }
     },
     loadComics: async (page, folder) => {
-      let res = await Network.get(
+      this.syncBaseUrl();
+      let res = await validatorGet(
         `${Ikm.baseUrl}/user/bookcase`,
         Ikm.webHeaders
       );
-      if (res.status !== 200) {
-        throw "加载收藏失败：" + res.status;
-      }
-
-      if (needPassValidator(res.body)) {
-        res = await Network.get(
-          `${Ikm.baseUrl}/user/bookcase`,
-          Ikm.webHeaders
-        );
-      }
 
       let document = new HtmlDocument(res.body);
-      return {
-        comics: document.querySelectorAll("div.bookrack-item").map((e) => ({
-          title: e.querySelector("h3").text.split("~")[0],
-          subTitle: e.querySelector("p.desc").text,
-          cover: e.querySelector("img").attributes["src"],
-          id: `${Ikm.baseUrl}/book/${e.attributes["data-id"]}/`,
-        })),
-        maxPage: 1,
-      };
+      try {
+        return {
+          comics: document.querySelectorAll("div.bookrack-item").map((e) => ({
+            title: e.querySelector("h3").text.split("~")[0],
+            subTitle: e.querySelector("p.desc").text,
+            cover: e.querySelector("img").attributes["src"],
+            id: `${Ikm.baseUrl}/book/${e.attributes["data-id"]}/`,
+          })),
+          maxPage: 1,
+        };
+      } finally {
+        document.dispose();
+      }
     },
     onThumbnailLoad: Ikm.thumbConfig,
   };
   // 漫画详情
   comic = {
     loadInfo: async (id) => {
+      this.syncBaseUrl();
       let isFavorite = false;
       try {
         let favorites = await this.favorites.loadComics(1, null);
@@ -1146,79 +1129,104 @@ class Ikm extends ComicSource {
       let res = await validatorGet(id, Ikm.webHeaders);
 
       let document = new HtmlDocument(res.body);
-      let comicId = id.match(/\d+/)[0];
-      let epRes = await validatorGet(
-        `${Ikm.baseUrl}/api/comic/zyz/chapterlink?id=${comicId}`,
-        {
-          ...Ikm.jsonHead,
-          "referer": id,
+      try {
+        let comicId = id.match(/\d+/)[0];
+        let eps = new Map();
+        try {
+          let epRes = await validatorGet(
+            `${Ikm.baseUrl}/api/comic/zyz/chapterlink?id=${comicId}`,
+            {
+              ...Ikm.jsonHead,
+              "referer": id,
+            }
+          );
+          let epData = parseJsonResponse(epRes, "章节接口");
+          let chapterGroups = Array.isArray(epData.data)
+            ? epData.data
+            : epData.data
+              ? [epData.data]
+              : [];
+          chapterGroups.forEach((group) => {
+            let list = Array.isArray(group) ? group : group.list || group.chapters || [];
+            list.forEach((e) => {
+              let chapterUrl = absoluteUrl(e.url || e.link || e.href);
+              if (chapterUrl) eps.set(chapterUrl, e.name || e.title || "未命名章节");
+            });
+          });
+        } catch (_) {}
+        // 若旧章节接口为空，回退到新版 /api/comic/zyz/chapters 接口
+        if (eps.size === 0) {
+          let fallbackRes = await validatorGet(
+            `${Ikm.baseUrl}/api/comic/zyz/chapters?ph=1&tempid=3&zpid=${encodeURIComponent(comicId)}&page=0&line=48&orderby=asc`,
+            {
+              ...Ikm.jsonHead,
+              "referer": id,
+            }
+          );
+          let fallbackData = JSON.parse(String(fallbackRes.body || "{}").replace(/\\,/g, ","));
+          let list = Array.isArray(fallbackData.length)
+            ? fallbackData.length
+            : Array.isArray(fallbackData.data?.list)
+              ? fallbackData.data.list
+              : Array.isArray(fallbackData.data?.chapters)
+                ? fallbackData.data.chapters
+                : [];
+          list.forEach((e) => {
+            let chapterUrl = absoluteUrl(e.url || e.link || e.href);
+            if (chapterUrl) eps.set(chapterUrl, e.name || e.title || "未命名章节");
+          });
         }
-      );
-      let epData = parseJsonResponse(epRes, "章节接口");
-      let eps = new Map();
-      let chapterGroups = Array.isArray(epData.data)
-        ? epData.data
-        : epData.data
-          ? [epData.data]
-          : [];
-      chapterGroups.forEach((group) => {
-        let list = Array.isArray(group) ? group : group.list || group.chapters || [];
-        list.forEach((e) => {
-          let chapterUrl = absoluteUrl(e.url || e.link || e.href);
-          if (chapterUrl) eps.set(chapterUrl, e.name || e.title || "未命名章节");
-        });
-      });
-      if (eps.size === 0) {
-        throw new Error(`章节数据格式异常`);
-      }
+        if (eps.size === 0) {
+          throw new Error(`章节数据格式异常`);
+        }
 
-      let title = document.querySelector(
-        "div.book-hero__detail > div.title"
-      ).text;
-      let escapedTitle = title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      let thumb =
-        document
-          .querySelector("div.coverimg")
-          .attributes["style"].match(/\((.*?)\)/)?.[1] || "";
-      let desc = document
-        .querySelector("article.book-container__detail")
-        .text.match(
+        let title = (document.querySelector("div.book-hero__detail > div.title")?.text || "").trim();
+        let escapedTitle = title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        let thumb =
+          document
+            .querySelector("div.coverimg")
+            ?.attributes["style"]?.match(/\((.*?)\)/)?.[1] || "";
+        let detailText = document.querySelector("article.book-container__detail")?.text || "";
+        let desc = detailText.match(
           new RegExp(
             `漫画名：${escapedTitle}(?:(?:[^。]*?(?:简介|漫画简介)\\s*[:：]?\\s*)|(?:[^。]*?))([\\s\\S]+?)\\.\\.\\.。`
           )
         );
-      let intro = desc?.[1]?.trim().replace(/\s+/g, " ") || "";
+        let intro = desc?.[1]?.trim().replace(/\s+/g, " ") || "";
+        let authorText = document.querySelector("div.book-container__author")?.text || "";
+        let authorName = authorText.includes("作者：") ? authorText.split("作者：")[1].trim() : authorText.trim();
+        let updateText = document.querySelector("div.update > a > em")?.text || "";
 
-      return {
-        title: title.split("~")[0],
-        cover: thumb,
-        description: intro,
-        tags: {
-          "作者": [
-            document
-              .querySelector("div.book-container__author")
-              .text.split("作者：")[1],
-          ],
-          "更新": [document.querySelector("div.update > a > em").text],
-          "标签": document
-            .querySelectorAll("div.book-hero__detail > div.tags > a")
-            .map((e) => e.text.trim())
-            .filter((text) => text),
-        },
-        chapters: eps,
-        recommend: document
-          .querySelectorAll("div.module-guessu > div.item")
-          .map((e) => ({
-            title: e.querySelector("div.title").text.split("~")[0],
-            cover: e.querySelector("div.thumb_img").attributes["data-src"],
-            id: `${Ikm.baseUrl}${e.querySelector("a").attributes["href"]}`,
-          })),
-        isFavorite: isFavorite,
-      };
+        return {
+          title: title.split("~")[0],
+          cover: thumb,
+          description: intro,
+          tags: {
+            "作者": authorName ? [authorName] : [],
+            "更新": updateText ? [updateText] : [],
+            "标签": document
+              .querySelectorAll("div.book-hero__detail > div.tags > a")
+              .map((e) => e.text.trim())
+              .filter((text) => text),
+          },
+          chapters: eps,
+          recommend: document
+            .querySelectorAll("div.module-guessu > div.item")
+            .map((e) => ({
+              title: (e.querySelector("div.title")?.text || "").split("~")[0],
+              cover: e.querySelector("div.thumb_img")?.attributes["data-src"] || "",
+              id: `${Ikm.baseUrl}${e.querySelector("a")?.attributes["href"] || ""}`,
+            })),
+          isFavorite: isFavorite,
+        };
+      } finally {
+        document.dispose();
+      }
     },
     onThumbnailLoad: Ikm.thumbConfig,
     loadEp: async (comicId, epId) => {
       try {
+        this.syncBaseUrl();
         let chapterHeaders = {
           ...Ikm.webHeaders,
           "referer": comicId || Ikm.baseUrl,

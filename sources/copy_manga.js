@@ -4,7 +4,7 @@ class CopyManga extends ComicSource {
 
     key = "copy_manga"
 
-    version = "1.4.4"
+    version = "1.4.5"
 
     minAppVersion = "1.6.0"
 
@@ -185,15 +185,20 @@ class CopyManga extends ComicSource {
     }
 
     get apiUrl() {
-        return `https://${this.loadSetting('base_url')}`
+        let host = this.loadSetting('base_url');
+        if (typeof host !== "string" || !host.trim()) {
+            host = CopyManga.defaultApiUrl;
+        }
+        host = host.trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+        return `https://${host}`;
     }
 
     get copyRegion() {
-        return this.loadSetting('region') || this.defaultCopyRegion
+        return this.loadSetting('region') || CopyManga.defaultCopyRegion
     }
 
     get imageQuality() {
-        return this.loadSetting('image_quality') || this.defaultImageQuality
+        return this.loadSetting('image_quality') || CopyManga.defaultImageQuality
     }
 
     init() {
@@ -1143,30 +1148,45 @@ class CopyManga extends ComicSource {
     }
 
     async refreshSearchApi() {
-        let url = "https://www.copy20.com/search"
-        let res = await fetch(url)
-        let searchApi = ""
-        if (res.status === 200) {
-            let text = await res.text()
-            let match = text.match(/const countApi = "([^"]+)"/)
-            if (match && match[1]) {
-                CopyManga.searchApi = match[1]
+        try {
+            let url = "https://www.copy20.com/search"
+            let res = await Network.get(url, {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+            })
+            if (res.status === 200 && res.body) {
+                let match = res.body.match(/const countApi = "([^"]+)"/)
+                if (match && match[1]) {
+                    CopyManga.searchApi = match[1]
+                }
             }
+        } catch (_) {
+            // Keep default searchApi when web endpoint is unreachable.
         }
     }
 
     async refreshAppApi() {
         const url = "https://api.copy-manga.com/api/v3/system/network2?platform=3"
-        let res;
         try {
-            res = await fetch(url, { headers: this.headers });
-        } finally {
-            this.afterRequest();
-        }
-        if (res.status === 200) {
-            let data = await res.json();
-            this.settings.base_url = data.results.api[0][0];
+            let res = await this.networkGet(url, this.headers);
+            if (res.status === 200 && res.body) {
+                let data = JSON.parse(res.body);
+                let nextApi = data?.results?.api?.[0]?.[0];
+                if (typeof nextApi === "string") {
+                    nextApi = nextApi.trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+                    if (
+                        nextApi &&
+                        !/^t66y\.com$/i.test(nextApi) &&
+                        /^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$/.test(nextApi)
+                    ) {
+                        CopyManga.defaultApiUrl = nextApi;
+                        if (this.settings?.base_url && typeof this.settings.base_url === "object") {
+                            this.settings.base_url.default = nextApi;
+                        }
+                    }
+                }
+            }
+        } catch (_) {
+            // Keep defaultApiUrl when network2 discovery fails.
         }
     }
 }
-

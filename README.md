@@ -38,6 +38,9 @@ https://raw.githubusercontent.com/YongkeDet/V-configs/main/index.json
 | 漫画人 | `sources/manhuaren.js` | `1.0.1` | 修复章节链接多余斜杠、空脚本空指针与版权屏蔽友好提示 |
 | 漫画柜 | `sources/manhuagui.js` | `1.2.2` | 动态定位章节加密脚本（修复脚本下标偏移）与榜单 `parseComic` 报错 |
 | 优酷漫画 | `sources/ykmh.js` | `1.0.1` | 新增自动重试、PC/移动端双端回退、可配置域名与修复请求头传参 |
+| 漫画1234 | `sources/mh1234.js` | `1.1.0` | 迁移至有效官方域名 `m.wmh1234.com`（自动迁移旧停放域名），重写发现/分类/搜索/详情/章节阅读器跳转与图片解析 |
+| 18漫画 | `sources/mh18.js` | `1.1.0` | 移除冲突 UA，新增 WebView / Cookie Cloudflare 验证登录流程、统一状态校验与 DOM 空指针防护 |
+| 爱看漫 | `sources/ikmmh.js` | `1.0.7` | 统一全接口校验与中英文 403 地区限制友好提示，新增主站/移动 App 双官方线路实时切换与新版章节接口回退 |
 | 香香腐宅 | `sources/boylove.js` | `1.0.0` | 章节解析与图片拼图还原 |
 
 其余漫画源均位于 `sources/` 目录并在 `index.json` 中按字母序收录。

@@ -1,3 +1,4 @@
+/** @type {import('./_venera_.js')} */
 class MH1234 extends ComicSource {
     // name of the source
     name = "漫画1234"
@@ -5,317 +6,386 @@ class MH1234 extends ComicSource {
     // unique id of the source
     key = "mh1234"
 
-    version = "1.0.0"
+    version = "1.1.0"
 
     minAppVersion = "1.4.0"
 
     // update url
     url = "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/mh1234.js"
 
+    static DEFAULT_DOMAIN = "m.wmh1234.com"
+    static MOBILE_UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Mobile Safari/537.36"
+
     settings = {
         domains: {
             title: "域名",
             type: "input",
-            default: "amh1234.com"
+            default: MH1234.DEFAULT_DOMAIN
         }
     }
 
     get baseUrl() {
-        return `https://b.${this.loadSetting('domains')}`;
+        let raw = this.loadSetting("domains");
+        if (typeof raw !== "string" || !raw.trim()) {
+            raw = MH1234.DEFAULT_DOMAIN;
+        }
+        let host = raw.trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+        // 兼容旧配置中残留的已停放域名 amh1234.com
+        if (!host || /^(?:[a-z]+\.)?amh1234\.com$/i.test(host)) {
+            host = MH1234.DEFAULT_DOMAIN;
+        }
+        return `https://${host}`;
+    }
+
+    get headers() {
+        return {
+            "User-Agent": MH1234.MOBILE_UA,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+            "Referer": `${this.baseUrl}/`
+        };
+    }
+
+    toAbsUrl(url, origin = this.baseUrl) {
+        if (!url || typeof url !== "string") return "";
+        let trimmed = url.trim().replace(/&amp;/g, "&");
+        if (!trimmed || trimmed.includes("placeholder.svg")) return "";
+        if (trimmed.startsWith("//")) return `https:${trimmed}`;
+        if (/^https?:\/\//i.test(trimmed)) return trimmed;
+        return `${origin}${trimmed.startsWith("/") ? "" : "/"}${trimmed}`;
+    }
+
+    extractComicId(href) {
+        if (!href) return "";
+        const m = String(href).match(/\/comic\/(\d+)\.html/i);
+        return m ? m[1] : String(href);
+    }
+
+    parseComicListPage(html, page) {
+        const doc = new HtmlDocument(html);
+        try {
+            const comics = [];
+            for (let card of doc.querySelectorAll(".comic-card")) {
+                const link = card.querySelector("a.comic-card__link") || card.querySelector("a");
+                if (!link) continue;
+                const href = link.attributes["href"] || "";
+                const id = this.extractComicId(href);
+                if (!id) continue;
+                const titleEl = card.querySelector(".comic-card__title");
+                const imgEl = card.querySelector("img.comic-card__image") || card.querySelector("img");
+                const title = (titleEl?.text || imgEl?.attributes["alt"] || "").trim();
+                const cover = this.toAbsUrl(imgEl?.attributes["data-src"] || imgEl?.attributes["src"] || "");
+                const descEl = card.querySelector(".comic-card__desc") || card.querySelector(".comic-card__status");
+                comics.push(new Comic({
+                    id: id,
+                    title: title,
+                    cover: cover,
+                    description: descEl ? descEl.text.trim() : ""
+                }));
+            }
+
+            let maxPage = page || 1;
+            const pageLinks = doc.querySelectorAll(".pagination-wrapper a");
+            let hasNext = false;
+            for (let a of pageLinks) {
+                const txt = (a.text || "").trim();
+                if (txt.includes("下一页") || txt === ">") {
+                    hasNext = true;
+                }
+                const href = a.attributes["href"] || "";
+                const pm = href.match(/\/page\/(\d+)/);
+                if (pm) {
+                    const n = parseInt(pm[1], 10);
+                    if (!isNaN(n) && n > maxPage) maxPage = n;
+                }
+            }
+            if (hasNext && maxPage <= (page || 1)) {
+                maxPage = (page || 1) + 1;
+            }
+            return { comics, maxPage };
+        } finally {
+            doc.dispose();
+        }
     }
 
     // explore page list
-    explore = [{
-        title: "漫画1234",
-        type: "singlePageWithMultiPart",
-        load: async () => {
-            const result = {};
-            const res = await Network.get(this.baseUrl);
-            if (res.status !== 200) {
-                throw `Invalid status code: ${res.status}`;
-            }
-            const doc = new HtmlDocument(res.body);
-            const mangaLists = doc.querySelectorAll("div.imgBox");
-            for (let list of mangaLists) {
-                const tabTitle = list.querySelector(".Title").text;
-                const items = [];
-                for (let item of list.querySelectorAll("li.list-comic")) {
-                    const info = item.querySelectorAll("a")[1];
-                    items.push(new Comic({
-                        id: item.attributes["data-key"],
-                        title: item.querySelector("a.txtA").text,
-                        cover: item.querySelector("img").attributes["src"]
-                    }));
+    explore = [
+        {
+            title: "热门漫画",
+            type: "multiPageComicList",
+            load: async (page) => {
+                const p = page || 1;
+                const url = p > 1
+                    ? `${this.baseUrl}/category/order/hits/page/${p}`
+                    : `${this.baseUrl}/category/order/hits`;
+                const res = await Network.get(url, this.headers);
+                if (res.status !== 200) {
+                    throw `Invalid status code: ${res.status}`;
                 }
-                result[tabTitle] = items;
+                return this.parseComicListPage(res.body, p);
             }
-            return result;
+        },
+        {
+            title: "最近更新",
+            type: "multiPageComicList",
+            load: async (page) => {
+                const p = page || 1;
+                const url = p > 1
+                    ? `${this.baseUrl}/category/order/addtime/page/${p}`
+                    : `${this.baseUrl}/category/order/addtime`;
+                const res = await Network.get(url, this.headers);
+                if (res.status !== 200) {
+                    throw `Invalid status code: ${res.status}`;
+                }
+                return this.parseComicListPage(res.body, p);
+            }
         }
-    }];
+    ]
 
     // categories
     category = {
-        /// title of the category page, used to identify the page, it should be unique
         title: "漫画1234",
         parts: [
             {
                 name: "题材",
                 type: "fixed",
                 categories: [
-                    "全部", "少年热血", "武侠格斗", "科幻魔幻", "竞技体育", "爆笑喜剧", "侦探推理", "恐怖灵异", "耽美人生",
-                    "少女爱情", "恋爱生活", "生活漫画", "战争漫画", "故事漫画", "其他漫画", "爱情", "唯美", "武侠", "玄幻",
-                    "后宫", "治愈", "励志", "古风", "校园", "虐心", "魔幻", "冒险", "欢乐向", "节操", "悬疑", "历史", "职场",
-                    "神鬼", "明星", "穿越", "百合", "西方魔幻", "纯爱", "音乐舞蹈", "轻小说", "侦探", "伪娘", "仙侠", "四格",
-                    "剧情", "萌系", "东方", "性转换", "宅系", "美食", "脑洞", "惊险", "爆笑", "都市", "蔷薇", "恋爱", "格斗",
-                    "科幻", "魔法", "奇幻", "热血", "其他", "搞笑", "生活", "恐怖", "架空", "竞技", "战争", "搞笑喜剧", "青春",
-                    "浪漫", "爽流", "神话", "轻松", "日常", "家庭", "婚姻", "动作", "战斗", "异能", "内涵", "同人", "惊奇",
-                    "正剧", "推理", "宠物", "温馨", "异世界", "颜艺", "惊悚", "舰娘","机战", "彩虹", "耽美", "轻松搞笑",
-                    "修真恋爱架空", "复仇", "霸总", "段子", "逆袭", "烧脑", "娱乐圈", "纠结", "感动", "豪门", "体育", "机甲",
-                    "末世", "灵异", "僵尸", "宫廷", "权谋", "未来", "科技", "商战", "乡村", "震撼", "游戏", "重口味", "血腥",
-                    "逗比", "丧尸", "神魔", "修真", "社会", "召唤兽", "装逼", "新作", "漫改", "真人", "运动", "高智商", "悬疑推理",
-                    "机智", "史诗", "萝莉", "宫斗", "御姐", "恶搞", "精品", "日更", "小说改编", "防疫", "吸血", "暗黑", "总裁",
-                    "重生", "大女主", "系统", "神仙", "末日", "怪物", "妖怪", "修仙", "宅斗", "神豪", "高甜", "电竞", "豪快",
-                    "猎奇", "多世界", "性转", "少女", "改编", "女生", "乙女", "男生", "兄弟情", "智斗", "少男", "连载", "奇幻冒险",
-                    "古风穿越", "浪漫爱情", "古装", "幽默搞笑", "偶像", "小僵尸", "BL", "少年", "橘味", "情感", "经典",
-                    "腹黑", "都市大女主", "致郁", "美少女", "少儿", "暖萌", "长条", "限制级", "知音漫客", "氪金", "独家",
-                    "亲情", "现代", "武侠仙侠", "西幻", "超级英雄", "女神", "幻想", "欧风", "养成", "动作冒险", "GL", "橘调",
-                    "悬疑灵异", "古代宫廷", "欧式宫廷", "游戏竞技", "橘系", "奇幻爱情", "架空世界", "ゆり", "福瑞", "秀吉", "现代言情",
-                    "古代言情", "豪门总裁", "现言萌宝", "玄幻言情", "虐渣", "团宠", "古言萌宝", "现言甜宠", "古言脑洞", "AA", "金手指",
-                    "玄幻脑洞", "都市脑洞", "甜宠", "伦理", "生存", "TL", "悬疑脑洞", "黑暗", "独特", "成长", "幻想言情", "直播",
-                    "游戏体育", "现言脑洞", "音乐", "双男主", "迪化", "LGBTQ+", "正能量", "军事", "ABO", "悬疑恐怖",
-                    "玄幻科幻", "投稿", "种田", "经营", "反套路", "无节操", "强强", "克苏鲁", "无敌流", "冒险热血", "畅销",
-                    "大人系", "宅向", "萌娃", "宠兽", "异形", "撒糖", "诡异", "言情", "西方", "滑稽搞笑", "同居", "人外",
-                    "白切黑", "并肩作战", "救赎", "戏精", "美强惨", "非人类", "原创", "黑白漫", "无限流",
-                    "升级", "爽", "轻橘", "女帝", "偏执", "自由", "星际", "可盐可甜", "反差萌", "聪颖", "智商在线",
-                    "倔强", "狼人", "欢喜冤家", "吸血鬼", "萌宠", "学校", "台湾作品", "彩色", "武术", "短篇", "契约", "魔王",
-                    "无敌", "美女", "暧昧", "网游", "宅男", "追逐梦想", "冒险奇幻", "疯批", "中二", "召唤", "法宝", "钓系", "鬼怪",
-                    "占有欲", "阳光", "元气", "强制爱", "黑道", "马甲", "阴郁", "忧郁", "哲理", "病娇", "喜剧", "江湖恩怨",
-                    "相爱相杀", "萌", "SM", "精选", "生子", "年下", "18+限制", "日久生情", "梦想", "多攻", "竹马", "骨科", "gnbq"
-                  ],
+                    "全部", "恋爱", "搞笑", "日漫", "其他", "热血", "都市", "国漫", "少女", "科幻",
+                    "魔幻", "奇幻", "冒险", "生活", "韩漫", "纯爱", "少年", "校园", "耽美", "古风",
+                    "剧情", "喜剧", "日常", "悬疑", "玄幻", "格斗", "穿越", "恐怖", "武侠", "灵异",
+                    "大女主", "百合", "推理", "战斗", "治愈", "侦探", "竞技", "重生", "系统", "逆袭",
+                    "短篇", "浪漫", "职场", "动作", "魔法", "后宫", "ABO", "体育", "青春", "总裁",
+                    "霸总", "复仇", "架空", "西幻", "现代", "宫廷", "异能", "欧风", "神鬼", "蔷薇",
+                    "美食", "欢乐向", "欧美", "唯美", "四格", "女神", "励志", "故事漫画", "战争", "脑洞",
+                    "修真", "社会", "萌系", "高甜", "妖怪", "年下", "修仙", "轻小说", "末日", "怪物",
+                    "历史", "改编", "游戏", "神仙", "神魔", "惊悚", "娱乐圈", "东方", "轻松", "权谋",
+                    "宫斗", "SM", "同人", "多攻", "明星", "音乐", "仙侠", "机甲", "偶像", "虐心", "正能量"
+                ],
                 itemType: "category",
                 categoryParams: [
-                    "", "shaonianrexue", "wuxiagedou", "kehuanmohuan", "jingjitiyu", "baoxiaoxiju", "zhentantuili", "kongbulingyi",
-                    "danmeirensheng", "shaonvaiqing", "lianaishenghuo", "shenghuomanhua", "zhanzhengmanhua", "gushimanhua",
-                    "qitamanhua", "aiqing", "weimei", "wuxia", "xuanhuan", "hougong", "zhiyu", "lizhi", "gufeng", "xiaoyuan", "nuexin",
-                    "mohuan", "maoxian", "huanlexiang", "jiecao", "xuanyi", "lishi", "zhichang", "shengui", "mingxing", "chuanyue",
-                    "baihe", "xifangmohuan", "chunai", "yinyuewudao", "qingxiaoshuo", "zhentan", "weiniang", "xianxia", "sige", "juqing",
-                    "mengxi", "dongfang", "xingzhuanhuan", "zhaixi", "meishi", "naodong", "jingxian", "baoxiao", "dushi", "qiangwei",
-                    "lianai", "gedou", "kehuan", "mofa", "qihuan", "rexue", "qita", "gaoxiao", "shenghuo", "kongbu", "jiakong", "jingji",
-                    "zhanzheng", "gaoxiaoxiju", "qingchun", "langman", "shuangliu", "shenhua", "qingsong", "richang", "jiating", "hunyin",
-                    "dongzuo", "zhandou", "yineng", "neihan", "tongren", "jingqi", "zhengju", "tuili", "chongwu", "wenxin", "yishijie",
-                    "yanyi", "jingsong", "jianniang", "jizhan", "caihong", "danmei", "qingsonggaoxiao", "xiuzhenlianaijiakong", "fuchou",
-                    "bazong", "duanzi", "nixi", "shaonao", "yulequan", "jiujie", "gandong", "haomen", "tiyu", "jijia", "moshi", "lingyi",
-                    "jiangshi", "gongting", "quanmou", "weilai", "keji", "shangzhan", "xiangcun", "zhenhan", "youxi",
-                    "zhongkouwei", "xuexing", "doubi", "sangshi", "shenmo", "xiuzhen", "shehui", "zhaohuanshou", "zhuangbi",
-                    "xinzuo", "mangai", "zhenren", "yundong", "gaozhishang", "xuanyituili", "jizhi", "shishi", "luoli","gongdou",
-                    "yujie", "egao", "jingpin", "rigeng", "xiaoshuogaibian", "fangyi", "xixie", "anhei", "zongcai", "zhongsheng",
-                    "danvzhu", "xitong", "shenxian", "mori", "guaiwu", "yaoguai", "xiuxian", "zhaidou", "shenhao", "gaotian",
-                    "dianjing", "haokuai", "lieqi", "duoshijie", "xingzhuan", "shaonv", "gaibian", "nvsheng", "yinv", "nansheng",
-                    "xiongdiqing", "zhidou", "shaonan", "lianzai", "qihuanmaoxian", "gufengchuanyue", "langmanaiqing", "guzhuang",
-                    "youmogaoxiao", "ouxiang", "xiaojiangshi", "BL", "shaonian", "juwei", "qinggan", "jingdian",
-                    "fuhei", "dushidanvzhu", "zhiyu2", "meishaonv", "shaoer", "nuanmeng", "changtiao", "xianzhiji", "zhiyinmanke",
-                    "kejin", "dujia", "qinqing", "xiandai", "wuxiaxianxia", "xihuan", "chaojiyingxiong", "nvshen", "huanxiang",
-                    "oufeng", "yangcheng", "dongzuomaoxian", "GL", "judiao", "xuanyilingyi", "gudaigongting", "oushigongting",
-                    "youxijingji", "juxi", "qihuanaiqing", "jiakongshijie", "unknown", "furui", "xiuji", "xiandaiyanqing", "gudaiyanqing",
-                    "haomenzongcai", "xianyanmengbao", "xuanhuanyanqing", "nuezha", "tuanchong", "guyanmengbao", "xianyantianchong",
-                    "guyannaodong", "AA", "jinshouzhi", "xuanhuannaodong", "dushinaodong", "tianchong", "lunli", "shengcun", "TL",
-                    "xuanyinaodong", "heian", "dute", "chengzhang", "huanxiangyanqing", "zhibo", "youxitiyu", "xianyannaodong",
-                    "yinyue", "shuangnanzhu", "dihua", "LGBTQ", "zhengnengliang", "junshi", "ABO", "xuanyikongbu", "xuanhuankehuan", "tougao",
-                    "zhongtian", "jingying", "fantaolu", "wujiecao", "qiangqiang", "kesulu", "wudiliu", "maoxianrexue", "changxiao",
-                    "darenxi", "zhaixiang", "mengwa", "chongshou", "yixing", "satang", "guiyi", "yanqing", "xifang", "huajigaoxiao", "tongju",
-                    "renwai", "baiqiehei", "bingjianzuozhan", "jiushu", "xijing", "meiqiangcan", "feirenlei", "yuanchuang", "heibaiman",
-                    "wuxianliu", "shengji", "shuang", "qingju", "nvdi", "pianzhi", "ziyou", "xingji", "keyanketian", "fanchameng", "congying",
-                    "zhishangzaixian", "juejiang", "langren", "huanxiyuanjia", "xixiegui", "mengchong", "xuexiao", "taiwanzuopin", "caise",
-                    "wushu", "duanpian", "qiyue", "mowang", "wudi", "meinv", "aimei", "wangyou", "zhainan", "zhuizhumengxiang", "maoxianqihuan",
-                    "fengpi", "zhonger", "zhaohuan", "fabao", "diaoxi", "guiguai", "zhanyouyu", "yangguang", "yuanqi", "qiangzhiai", "heidao",
-                    "majia", "yinyu", "youyu", "zheli", "bingjiao", "xiju", "jianghuenyuan", "xiangaixiangsha", "meng", "SM", "jingxuan", "shengzi",
-                    "nianxia", "18xianzhi", "rijiushengqing", "mengxiang", "duogong", "zhuma", "guke", "gnbq"
-                ],
+                    "0", "17", "13", "240", "97", "6", "31", "257", "187", "8",
+                    "69", "96", "7", "29", "209", "77", "204", "11", "16", "28",
+                    "84", "380", "104", "18", "10", "94", "14", "19", "66", "26",
+                    "172", "27", "112", "107", "67", "80", "23", "171", "173", "126",
+                    "354", "100", "73", "21", "95", "15", "285", "132", "99", "170",
+                    "9", "124", "25", "224", "222", "136", "108", "228", "74", "93",
+                    "89", "70", "258", "65", "83", "226", "24", "60", "20", "90",
+                    "12", "150", "85", "181", "177", "387", "178", "79", "175", "176",
+                    "72", "188", "143", "174", "149", "117", "128", "86", "103", "137",
+                    "161", "384", "22", "391", "75", "278", "82", "133", "201", "68", "283"
+                ]
             }
         ],
-        // enable ranking page
         enableRankingPage: false,
-    }
-
-    parseComics(html, onePage = false) {
-        const doc = new HtmlDocument(html);
-        const comics = [];
-        for (let comic of doc.querySelectorAll(".itemBox")) {
-            comics.push(new Comic({
-                id: comic.attributes["data-key"],
-                title: comic.querySelector(".title").text,
-                cover: comic.querySelector("img").attributes["src"]
-            }));
-        }
-        return {comics: comics, maxPage: onePage ? 1 : parseInt(doc.querySelector("#total-page").attributes["value"])};
-    }
-
-    parseList(doc) {
-        const comics = [];
-        for (let comic of doc.querySelectorAll(".list-comic")) {
-            comics.push(new Comic({
-                id: comic.attributes["data-key"],
-                title: comic.querySelector(".txtA").text,
-                cover: comic.querySelector("img").attributes["src"]
-            }));
-        }
-        return comics;
     }
 
     /// category comic loading related
     categoryComics = {
         load: async (category, params, options, page) => {
-            if (params.endsWith(".html")) {
-                const res = await Network.get(`${this.baseUrl}${params}`);
-                if (res.status !== 200) {
-                    throw `Invalid status code: ${res.status}`;
-                }
-                return this.parseComics(res.body, true);
-            } else {
-                const res = await Network.get(`${this.baseUrl}/list/?filter=${params}-${options[0]}-${options[1]}-${options[2]}&sort=${options[3]}&page=${page}`);
-                console.warn(`${this.baseUrl}/list/?filter=${params}-${options[0]}-${options[1]}-${options[2]}&sort=${options[3]}&page=${page}`)
-                if (res.status !== 200) {
-                    throw `Invalid status code: ${res.status}`;
-                }
-                const doc = new HtmlDocument(res.body);
-                return {comics: this.parseList(doc),
-                    maxPage: parseInt(doc.querySelector("#total-page").attributes["value"])};
+            const p = page || 1;
+            const genre = (params !== undefined && params !== null && String(params) !== "") ? String(params) : "0";
+            const status = (options && options[0]) ? String(options[0]).split("-")[0] : "0";
+            const sort = (options && options[1]) ? String(options[1]).split("-")[0] : "hits";
+            let url = `${this.baseUrl}/category/tags/${encodeURIComponent(genre)}/finish/${encodeURIComponent(status)}/order/${encodeURIComponent(sort)}`;
+            if (p > 1) {
+                url += `/page/${p}`;
             }
+            const res = await Network.get(url, this.headers);
+            if (res.status !== 200) {
+                throw `Invalid status code: ${res.status}`;
+            }
+            return this.parseComicListPage(res.body, p);
         },
-        optionLoader: async (category, params) => {
-            if (!params.endsWith(".html")) {
-                return [
-                    {
-                        options: [
-                            "-全部",
-                            "ertong-儿童漫画",
-                            "shaonian-少年漫画",
-                            "shaonv-少女漫画",
-                            "qingnian-青年漫画",
-                            "bailingmanhua-白领漫画",
-                            "tongrenmanhua-同人漫画"
-                        ]
-                    },
-                    {
-                        options: [
-                            "-全部",
-                            "wanjie-已完结",
-                            "lianzai-连载中",
-                        ]
-                    },
-                    {
-                        options: [
-                            "-全部",
-                            "rhmh-日韩",
-                            "dlmh-大陆",
-                            "gtmh-港台",
-                            "taiwan-台湾",
-                            "ommh-欧美",
-                            "hanguo-韩国",
-                            "qtmg-其他",
-                        ]
-                    },
-                    {
-                        options: [
-                            "update-更新",
-                            "post-发布",
-                            "click-点击",
-                        ]
-                    },
-                ];
+        optionList: [
+            {
+                options: [
+                    "0-全部",
+                    "1-连载中",
+                    "2-已完结"
+                ]
+            },
+            {
+                options: [
+                    "hits-热门",
+                    "addtime-更新",
+                    "id-最新"
+                ]
             }
-            return [];
-        }
+        ]
     }
 
     /// search related
     search = {
         load: async (keyword, options, page) => {
-            const res = await Network.get(`${this.baseUrl}/search/?keywords=${keyword}&sort=${options[0]}&page=${page}`);
+            const p = page || 1;
+            let url = `${this.baseUrl}/search/${encodeURIComponent(keyword)}`;
+            if (p > 1) {
+                url += `/page/${p}`;
+            }
+            const res = await Network.get(url, this.headers);
             if (res.status !== 200) {
                 throw `Invalid status code: ${res.status}`;
             }
-            return this.parseComics(res.body);
+            return this.parseComicListPage(res.body, p);
         },
-
-        // provide options for search
-        optionList: [
-            {
-                options: [
-                    "update-更新",
-                    "post-发布",
-                    "click-点击",
-                ],
-                label: "排序"
-            }
-        ],
-
-        // enable tags suggestions
+        optionList: [],
         enableTagsSuggestions: false,
     }
 
     /// single comic related
     comic = {
         loadInfo: async (id) => {
-            const res = await Network.get(`${this.baseUrl}/comic/${id}.html`);
+            const comicId = this.extractComicId(id);
+            const url = /^https?:\/\//i.test(id)
+                ? id
+                : (String(id).startsWith("/") ? `${this.baseUrl}${id}` : `${this.baseUrl}/comic/${comicId}.html`);
+            const res = await Network.get(url, this.headers);
             if (res.status !== 200) {
                 throw `Invalid status code: ${res.status}`;
             }
             const doc = new HtmlDocument(res.body);
-            const title = doc.querySelector(".BarTit").text;
-            const cover = doc.querySelector(".pic").querySelector("img").attributes["src"];
-            const description = doc.querySelector("#full-des")?.text;
-            const infos = doc.querySelectorAll(".txtItme");
-            const tags = [];
-            for (let tag of doc.querySelector(".sub_r").querySelectorAll("a")) {
-                const tag_name = tag.text;
-                if (tag_name.length > 0) {
-                    tags.push(tag_name);
+            try {
+                const title = (doc.querySelector("#mintWorkTitle")?.text || doc.querySelector("h2")?.text || "").trim();
+                const coverEl = doc.querySelector(".mint-work-cover img") || doc.querySelector("meta[property='og:image']");
+                const cover = this.toAbsUrl(
+                    coverEl?.attributes["data-src"] || coverEl?.attributes["src"] || coverEl?.attributes["content"] || ""
+                );
+                const infoPs = doc.querySelectorAll(".mint-work-info p");
+                const authorRaw = (infoPs[0]?.text || "").replace(/\s*著\s*$/, "").trim();
+                const statusText = (infoPs[1]?.querySelector(".mint-tag")?.text || "").trim();
+                let genreText = (infoPs[1]?.text || "").trim();
+                if (statusText) {
+                    genreText = genreText.replace(statusText, "").trim();
                 }
-            }
-            const chapters = {};
-            const chapterElements = doc.querySelector(".chapter-warp")?.querySelectorAll("li");
-            if (chapterElements) {
-                for (let ch of chapterElements) {
-                    const id = ch.querySelector("a").attributes["href"].replace("/comic/", "").replace(".html", "").split("/").join("_");
-                    chapters[id] = ch.querySelector("span").text;
-                }
-            }
-            return {
-                title: title,
-                cover: cover,
-                description: description,
-                tags: {
-                    "作者": [infos[0].text.replaceAll("\n", "").replaceAll("\r", "").trim()],
-                    "更新": [infos[3].querySelector(".date").text],
-                    "标签": tags.slice(0,-1)
-                },
-                chapters: chapters,
-                recommend: this.parseList(doc)
-            };
+                const tags = genreText ? genreText.split(/\s+/).filter(Boolean) : [];
+                const updateMeta = (doc.querySelector(".mint-work-meta")?.text || "").trim();
+                const descEl = doc.querySelector("#mintIntroPanel > div") || doc.querySelector("#mintIntroPanel");
+                const description = (descEl?.text || "").trim();
 
+                const chapterNodes = doc.querySelectorAll(".mint-chapter-grid a");
+                const chapterPairs = [];
+                for (let a of chapterNodes) {
+                    const chTitle = (a.text || "").trim();
+                    if (!chTitle || chTitle.includes("APP")) continue;
+                    const href = a.attributes["href"] || "";
+                    if (!href) continue;
+                    chapterPairs.push([href, chTitle]);
+                }
+                // 站点目录默认倒序（最新在前），反转为正序便于连读
+                chapterPairs.reverse();
+                const chapters = new Map();
+                for (let [chHref, chTitle] of chapterPairs) {
+                    chapters.set(chHref, chTitle);
+                }
+
+                const recommend = [];
+                for (let card of doc.querySelectorAll(".mint-cover-card")) {
+                    const recHref = card.attributes["href"] || "";
+                    const recId = this.extractComicId(recHref);
+                    if (!recId || recId === comicId) continue;
+                    const recTitle = (card.querySelector("h3")?.text || "").trim();
+                    if (!recTitle) continue;
+                    const recImg = card.querySelector("img");
+                    const recCover = this.toAbsUrl(recImg?.attributes["data-src"] || recImg?.attributes["src"] || "");
+                    recommend.push(new Comic({
+                        id: recId,
+                        title: recTitle,
+                        cover: recCover
+                    }));
+                }
+
+                return new ComicDetails({
+                    title: title || "未知标题",
+                    cover: cover,
+                    description: description,
+                    tags: {
+                        "作者": authorRaw ? [authorRaw] : [],
+                        "状态": statusText ? [statusText] : [],
+                        "更新": updateMeta ? [updateMeta] : [],
+                        "标签": tags
+                    },
+                    chapters: chapters,
+                    recommend: recommend
+                });
+            } finally {
+                doc.dispose();
+            }
         },
 
         loadEp: async (comicId, epId) => {
-            const ids = epId.split("_");
-            const res = await Network.get(`${this.baseUrl}/comic/${ids[0]}/${ids[1]}.html`);
+            if (!epId || typeof epId !== "string") {
+                throw "章节ID不能为空";
+            }
+            let chapterUrl;
+            if (/^https?:\/\//i.test(epId)) {
+                chapterUrl = epId;
+            } else if (epId.startsWith("/")) {
+                chapterUrl = `${this.baseUrl}${epId}`;
+            } else if (epId.includes("_")) {
+                // 兼容旧版 comicId_chapterId 格式
+                const ids = epId.split("_");
+                chapterUrl = `${this.baseUrl}/comic/${ids[0]}/${ids[1]}.html`;
+            } else {
+                chapterUrl = `${this.baseUrl}/comic/${this.extractComicId(comicId)}/${epId}.html`;
+            }
+
+            let res = await Network.get(chapterUrl, this.headers);
             if (res.status !== 200) {
                 throw `Invalid status code: ${res.status}`;
             }
-            const html = res.body;
-            const start = html.search(`var chapterImages = `) + 22;
-            const end = html.search(`;var chapterPath = `) - 2;
-            const end2 = html.search(`;var chapterPrice`) - 1;
-            const images = html.substring(start, end).split(`","`);
-            const cpath = html.substring(end + 22, end2);
-            for (let i = 0; i < images.length; i++) {
-                images[i] = "https://gmh1234.wszwhg.net/" + cpath + images[i].replaceAll("\\", "");
-                images[i] = images[i].replaceAll("//", "/");
+            let html = res.body || "";
+            let readerOrigin = this.baseUrl;
+
+            // 处理阅读器 JS 跳转，例如 location.replace("https://reader.hqread.cc/r/...")
+            const redirMatch = html.match(/replace\(["'](https?:\/\/[^"']+)["']\)/);
+            if (redirMatch && redirMatch[1]) {
+                const readerUrl = redirMatch[1];
+                const originMatch = readerUrl.match(/^https?:\/\/[^/]+/i);
+                if (originMatch) readerOrigin = originMatch[0];
+                res = await Network.get(readerUrl, {
+                    ...this.headers,
+                    "Referer": chapterUrl
+                });
+                if (res.status !== 200) {
+                    throw `Invalid status code: ${res.status}`;
+                }
+                html = res.body || "";
             }
-            return { images };
+
+            const doc = new HtmlDocument(html);
+            try {
+                const images = [];
+                for (let img of doc.querySelectorAll("img.reader-image")) {
+                    const src = this.toAbsUrl(img.attributes["data-src"] || img.attributes["src"] || "", readerOrigin);
+                    if (src) images.push(src);
+                }
+                if (images.length === 0) {
+                    throw "本章未解析到有效图片";
+                }
+                return { images };
+            } finally {
+                doc.dispose();
+            }
         },
 
-        // enable tags translate
+        onImageLoad: (url, comicId, epId) => {
+            return {
+                headers: {
+                    "User-Agent": MH1234.MOBILE_UA,
+                    "Referer": "https://reader.hqread.cc/"
+                }
+            };
+        },
+
+        onThumbnailLoad: (url) => {
+            return {
+                headers: {
+                    "User-Agent": MH1234.MOBILE_UA,
+                    "Referer": `${this.baseUrl}/`
+                }
+            };
+        },
+
         enableTagsTranslate: false,
     }
 }

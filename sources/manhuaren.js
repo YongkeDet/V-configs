@@ -4,7 +4,7 @@ class ManHuaRen extends ComicSource {
 
     key = "manhuaren"
 
-    version = "1.0.0"
+    version = "1.0.1"
 
     minAppVersion = "1.6.0"
 
@@ -682,54 +682,90 @@ class ManHuaRen extends ComicSource {
          * @returns {Promise<{images: string[]}>}
          */
         loadEp: async (comicId, epId) => {
-            let url = `${epId}/`;
+            if (!epId || typeof epId !== 'string') {
+                throw new Error('章节ID不能为空');
+            }
+            let url = epId.trim();
+            if (!url.startsWith('http')) {
+                url = this.baseUrl + (url.startsWith('/') ? url : '/' + url);
+            }
+            if (!url.endsWith('/')) {
+                url += '/';
+            }
             let res = await Network.get(url, this._buildHeaders());
             if (res.status !== 200) throw new Error('获取章节内容失败: ' + res.status);
-            let html = res.body;
+            let html = res.body || '';
             let document = new HtmlDocument(html);
-            let scripts = document.querySelectorAll("script");
-            let script = null;
-            for (let s of scripts) {
-                if (s.innerHTML.includes('eval(function(p,a,c,k,e,d)')) {
-                    script = s.innerHTML;
-                    break;
+            try {
+                let scripts = document.querySelectorAll("script") || [];
+                let script = null;
+                for (let s of scripts) {
+                    let content = s.innerHTML || s.text || '';
+                    if (content.includes('eval(function(p,a,c,k,e,d)')) {
+                        script = content;
+                        break;
+                    }
                 }
+                if (!script) {
+                    let fallbackMatch = html.match(/eval\(function\(p,a,c,k,e,d\)[\s\S]*?<\/script>/);
+                    if (fallbackMatch) {
+                        script = fallbackMatch[0].replace(/<\/script>$/i, '');
+                    }
+                }
+                if (!script) {
+                    let warningEl = document.querySelector('.warning-bar');
+                    let warningText = warningEl?.text?.replace(/\s+/g, ' ')?.trim();
+                    if (warningText) {
+                        throw new Error(`章节暂不可用：${warningText}`);
+                    }
+                    if (/屏蔽处理|版权|下架/.test(html)) {
+                        throw new Error('该章节因版权或站方屏蔽处理暂无法阅读');
+                    }
+                    throw new Error('无法显示付费内容/章节不存在');
+                }
+
+                let pStart = script.indexOf("}('") + 3;
+                if (pStart < 3) throw new Error('无法定位加密脚本起始位置');
+                let boundaryMatch = script.substring(pStart).match(/',(\d+),(\d+),'/);
+                if (!boundaryMatch) throw new Error('无法解析脚本参数边界');
+
+                let boundaryIndex = boundaryMatch.index + pStart;
+                let rawP = script.substring(pStart, boundaryIndex);
+                let a = parseInt(boundaryMatch[1], 10);
+                let c = parseInt(boundaryMatch[2], 10);
+
+                let kContentStart = boundaryIndex + boundaryMatch[0].length;
+                let kEnd = script.indexOf("'.split", kContentStart);
+                if (kEnd === -1) throw new Error('无法解析脚本字典边界');
+                let rawK = script.substring(kContentStart, kEnd);
+                let dict = rawK.split('|');
+
+                let decrypt = (p, a, c, k) => {
+                    let e = (c) => (c < a ? '' : e(parseInt(c / a))) + ((c = c % a) > 35 ? String.fromCharCode(c + 29) : c.toString(36));
+                    let d = {};
+                    while (c--) d[e(c)] = k[c] || e(c);
+                    return p.replace(/\b\w+\b/g, w => d[w] || w);
+                };
+
+                let decrypted = decrypt(rawP, a, c, dict);
+
+                let arrayMatch = decrypted.match(/\[(.*?)\]/);
+                if (!arrayMatch) throw new Error('无法从解密后的脚本中提取图片数组');
+
+                let arrayContent = arrayMatch[1];
+                let images = arrayContent.split(',').map(item => {
+                    // 去除引号和反斜杠
+                    return item.trim().replace(/^\\?['"]|\\?['"]$/g, '');
+                }).filter(imgUrl => imgUrl && imgUrl.startsWith('http'));
+
+                if (images.length === 0) {
+                    throw new Error('本章未解析到有效图片');
+                }
+
+                return { images };
+            } finally {
+                document.dispose();
             }
-            if (!script) throw ('无法显示付费内容/章节不存在');
-
-            let pStart = script.indexOf("}('") + 3;
-            let boundaryMatch = script.substring(pStart).match(/',(\d+),(\d+),'/);
-            if (!boundaryMatch) throw new Error('无法解析脚本参数边界');
-            
-            let boundaryIndex = boundaryMatch.index + pStart;
-            let rawP = script.substring(pStart, boundaryIndex);
-            let a = parseInt(boundaryMatch[1]);
-            let c = parseInt(boundaryMatch[2]);
-            
-            let kContentStart = boundaryIndex + boundaryMatch[0].length;
-            let kEnd = script.indexOf("'.split", kContentStart);
-            let rawK = script.substring(kContentStart, kEnd);
-            let dict = rawK.split('|');
-
-            let decrypt = (p, a, c, k) => {
-                let e = (c) => (c < a ? '' : e(parseInt(c / a))) + ((c = c % a) > 35 ? String.fromCharCode(c + 29) : c.toString(36));
-                let d = {};
-                while (c--) d[e(c)] = k[c] || e(c);
-                return p.replace(/\b\w+\b/g, w => d[w] || w);
-            };
-
-            let decrypted = decrypt(rawP, a, c, dict);
-
-            let arrayMatch = decrypted.match(/\[(.*?)\]/);
-            if (!arrayMatch) throw new Error('无法从解密后的脚本中提取图片数组');
-            
-            let arrayContent = arrayMatch[1];
-            let images = arrayContent.split(',').map(item => {
-                // 去除引号和反斜杠
-                return item.trim().replace(/^\\?['"]|\\?['"]$/g, '');
-            }).filter(url => url && url.startsWith('http'));
-            
-            return { images };
         },
         /**
          * [Optional] provide configs for an image loading

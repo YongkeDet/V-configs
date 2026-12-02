@@ -30,7 +30,14 @@ https://raw.githubusercontent.com/YongkeDet/V-configs/main/index.json
 | 漫蛙 | `sources/manwaba_fixed.js` | `1.0.9` | AES-256-CBC 图片解密、动态线路发现与多线路容灾、失效裸 IP 图床自动重写、分类与搜索优化 |
 | 包子漫画 | `sources/baozi.js` | `1.2.0` | 多镜像自动容灾、发现/详情页新 DOM 适配、清理失效 CDN、章节多页回退拉取 |
 | 禁漫天堂 | `sources/jm.js` | `1.4.1` | 详情/章节/评论接口自动重试与分流容灾、空章节保护、域名列表刷新兼容 |
-| 拷贝漫画 | `sources/copy_manga.js` | `1.4.4` | 章节分页修复与官方客户端请求头更新 |
+| 拷贝漫画 | `sources/copy_manga.js` | `1.4.5` | 章节分页修复、官方客户端请求头更新、修复 `refreshAppApi` 覆盖配置对象与静态默认值读取 Bug |
+| 拷贝漫画(多账号) | `sources/copy_manga_multi_accounts.js` | `1.4.5` | 同步拷贝漫画 `1.4.5` 分页/请求头/域名发现修复并统一源名称 |
+| 少年ジャンプ＋ | `sources/shonen_jump_plus.js` | `1.1.2` | 改用 iTunes Lookup 获取版本号、修复 User-Agent 触发 403 问题 |
+| カドコミ | `sources/comic_walker.js` | `1.0.2` | 修复 iTunes 版本号字段读取与非 JSON/403 错误提示 |
+| 紳士漫畫 | `sources/wnacg.js` | `1.0.7` | 发现页广告区块容错、过滤无效分区与域名刷新兼容 |
+| 漫画人 | `sources/manhuaren.js` | `1.0.1` | 修复章节链接多余斜杠、空脚本空指针与版权屏蔽友好提示 |
+| 漫画柜 | `sources/manhuagui.js` | `1.2.2` | 动态定位章节加密脚本（修复脚本下标偏移）与榜单 `parseComic` 报错 |
+| 优酷漫画 | `sources/ykmh.js` | `1.0.1` | 新增自动重试、PC/移动端双端回退、可配置域名与修复请求头传参 |
 | 香香腐宅 | `sources/boylove.js` | `1.0.0` | 章节解析与图片拼图还原 |
 
 其余漫画源均位于 `sources/` 目录并在 `index.json` 中按字母序收录。

@@ -25,7 +25,7 @@
     "name": "拷贝漫画",
     "fileName": "sources/copy_manga.js",
     "key": "copy_manga",
-    "version": "1.4.4",
+    "version": "1.4.5",
     "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/copy_manga.js"
   },
   {
@@ -53,7 +53,7 @@
     "name": "カドコミ",
     "fileName": "sources/comic_walker.js",
     "key": "comic_walker",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/comic_walker.js"
   },
   {
@@ -67,7 +67,7 @@
     "name": "拷贝漫画(多账号)",
     "fileName": "sources/copy_manga_multi_accounts.js",
     "key": "copy_manga_multi_accounts",
-    "version": "1.4.1",
+    "version": "1.4.5",
     "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/copy_manga_multi_accounts.js"
   },
   {
@@ -159,14 +159,14 @@
     "name": "漫画柜",
     "fileName": "sources/manhuagui.js",
     "key": "ManHuaGui",
-    "version": "1.2.1",
+    "version": "1.2.2",
     "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/manhuagui.js"
   },
   {
     "name": "漫画人",
     "fileName": "sources/manhuaren.js",
     "key": "manhuaren",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/manhuaren.js"
   },
   {
@@ -216,14 +216,14 @@
     "name": "少年ジャンプ＋",
     "fileName": "sources/shonen_jump_plus.js",
     "key": "shonen_jump_plus",
-    "version": "1.1.1",
+    "version": "1.1.2",
     "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/shonen_jump_plus.js"
   },
   {
     "name": "紳士漫畫",
     "fileName": "sources/wnacg.js",
     "key": "wnacg",
-    "version": "1.0.6",
+    "version": "1.0.7",
     "description": "紳士漫畫漫畫源, 不能使用時請嘗試更換URL",
     "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/wnacg.js"
   },
@@ -231,7 +231,7 @@
     "name": "优酷漫画",
     "fileName": "sources/ykmh.js",
     "key": "ykmh",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/ykmh.js"
   },
   {

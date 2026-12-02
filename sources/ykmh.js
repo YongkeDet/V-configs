@@ -2,12 +2,85 @@
 class YKMHSource extends ComicSource {
     name = "优酷漫画"
     key = "ykmh"
-    version = "1.0.0"
+    version = "1.0.1"
     minAppVersion = "1.4.0"
     url = "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/ykmh.js"
 
+    static DEFAULT_DOMAIN = "ykmh.net"
+    static PC_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36"
+    static MOBILE_UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Mobile Safari/537.36"
+
+    settings = {
+        domain: {
+            title: "站点域名",
+            type: "input",
+            default: YKMHSource.DEFAULT_DOMAIN,
+        }
+    }
+
+    get domain() {
+        let raw = this.loadSetting("domain");
+        if (typeof raw !== "string" || !raw.trim()) {
+            return YKMHSource.DEFAULT_DOMAIN;
+        }
+        return raw.trim().replace(/^https?:\/\//i, "").replace(/^(?:www|m)\./i, "").replace(/\/.*$/, "");
+    }
+
     get baseUrl() {
-        return "https://www.ykmh.net";
+        return `https://www.${this.domain}`;
+    }
+
+    get mobileBaseUrl() {
+        return `https://m.${this.domain}`;
+    }
+
+    normalizeUrl(rawUrl, preferMobile = false) {
+        let base = preferMobile ? this.mobileBaseUrl : this.baseUrl;
+        if (!rawUrl || typeof rawUrl !== "string") return base;
+        let trimmed = rawUrl.trim();
+        if (trimmed.startsWith("//")) return `https:${trimmed}`;
+        if (/^https?:\/\//i.test(trimmed)) {
+            if (preferMobile) {
+                return trimmed.replace(/^https?:\/\/(?:www\.)?ykmh\.net/i, this.mobileBaseUrl)
+                    .replace(new RegExp(`^https?://www\\.${this.domain.replace(/\./g, "\\.")}`, "i"), this.mobileBaseUrl);
+            }
+            return trimmed.replace(/^https?:\/\/(?:m\.)?ykmh\.net/i, this.baseUrl)
+                .replace(new RegExp(`^https?://m\\.${this.domain.replace(/\./g, "\\.")}`, "i"), this.baseUrl);
+        }
+        return base + (trimmed.startsWith("/") ? trimmed : "/" + trimmed);
+    }
+
+    async fetchWithRetry(url, headers = {}, maxRetries = 3) {
+        let reqHeaders = {
+            "User-Agent": YKMHSource.PC_UA,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+            ...headers,
+        };
+        let lastErr = null;
+        for (let attempt = 0; attempt < maxRetries; attempt++) {
+            try {
+                let res = await Network.get(url, reqHeaders);
+                if (res && res.status === 200 && res.body && res.body.length > 500) {
+                    return res;
+                }
+                let status = res ? res.status : "unknown";
+                lastErr = new Error(
+                    res && res.status === 200
+                        ? `响应内容过短 (${res.body ? res.body.length : 0} bytes)`
+                        : `Invalid status code: ${status}`
+                );
+                if (res && res.status !== 200 && ![403, 408, 429, 500, 502, 503, 504].includes(res.status)) {
+                    throw lastErr;
+                }
+            } catch (e) {
+                lastErr = e;
+            }
+            if (attempt < maxRetries - 1) {
+                await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
+            }
+        }
+        throw lastErr || new Error(`请求超时或失败：${url}`);
     }
 
     explore = [
@@ -16,20 +89,19 @@ class YKMHSource extends ComicSource {
             type: "multiPartPage",
 
             load: async (page) => {
-                let res = await Network.get("https://www.ykmh.net")
+                let baseUrl = this.baseUrl;
+                let mobileBaseUrl = this.mobileBaseUrl;
 
-                if (res.status !== 200) {
-                    throw `Invalid status code: ${res.status}`
-                }
-
-                function parseHotCarousel(html) {
+                function parseHotCarousel(html, origin) {
                     let hotComics = []
                     let carouselPattern = /<div class="sub-item">\s*<a href="([^"]+)" target="_blank"><img src="([^"]+)" alt="[^"]*"><\/a>\s*<div class="carousel-caption">\s*([^<]+)\s*<\/div>/g
                     let match
                     while ((match = carouselPattern.exec(html)) !== null) {
                         let cover = match[2]
-                        if (!cover.startsWith('http')) {
-                            cover = 'https://www.ykmh.net' + (cover.startsWith('/') ? cover : '/' + cover)
+                        if (cover.startsWith('//')) {
+                            cover = 'https:' + cover
+                        } else if (!cover.startsWith('http')) {
+                            cover = origin + (cover.startsWith('/') ? cover : '/' + cover)
                         }
                         
                         hotComics.push(new Comic({
@@ -41,12 +113,12 @@ class YKMHSource extends ComicSource {
                         }))
                     }
                     if (hotComics.length === 0) {
-                        let keywordPattern = /<li data-key="(\d+)"><a href="(https:\/\/www\.ykmh\.net\/manhua\/[^"]+)"[^>]*>([^<]+)<\/a><\/li>/g
+                        let keywordPattern = /<li data-key="(\d+)"><a href="(https?:\/\/[^"]+\/manhua\/[^"]+)"[^>]*>([^<]+)<\/a><\/li>/g
                         while ((match = keywordPattern.exec(html)) !== null) {
                             hotComics.push(new Comic({
                                 id: match[2], 
                                 title: match[3], 
-                                cover: "https://www.ykmh.net/images/default/cover.png", 
+                                cover: `${origin}/images/default/cover.png`, 
                                 tags: [`热门关键词`],
                                 description: ""
                             }))
@@ -56,14 +128,16 @@ class YKMHSource extends ComicSource {
                     return hotComics.slice(0, 10) 
                 }
 
-                function parseLatestComics(html) {
+                function parseLatestComics(html, origin) {
                     let latestComics = []
                     let comicPattern = /<li data-key="(\d+)"><a class="image-link" href="([^"]+)" title="([^"]+)"><img src="([^"]+)"[^>]*><span class="tip"><p>([^<]*)<\/p><\/span><\/a><p><a href="[^"]*" title="[^"]*">([^<]+)<\/a><\/p>/g
                     let match
                     while ((match = comicPattern.exec(html)) !== null) {
                         let cover = match[4]
-                        if (!cover.startsWith('http')) {
-                            cover = 'https://www.ykmh.net' + (cover.startsWith('/') ? cover : '/' + cover)
+                        if (cover.startsWith('//')) {
+                            cover = 'https:' + cover
+                        } else if (!cover.startsWith('http')) {
+                            cover = origin + (cover.startsWith('/') ? cover : '/' + cover)
                         }
                         
                         latestComics.push(new Comic({
@@ -74,22 +148,53 @@ class YKMHSource extends ComicSource {
                             description: `更新至：${match[5]}`
                         }))
                     }
-                    return latestComics.slice(0, 15) 
+                    if (latestComics.length === 0) {
+                        let mobilePattern = /<a class="ImgA" href="([^"]+)"[^>]*><(?:mip-)?img[^>]+src="([^"]+)"[^>]*>(?:<\/mip-img>)?<\/a>\s*<a class="txtA" href="[^"]+">([^<]+)<\/a>/g
+                        let seen = new Set()
+                        while ((match = mobilePattern.exec(html)) !== null) {
+                            let id = match[1]
+                            if (seen.has(id)) continue
+                            seen.add(id)
+                            let cover = match[2]
+                            if (cover.startsWith('//')) {
+                                cover = 'https:' + cover
+                            } else if (!cover.startsWith('http')) {
+                                cover = origin + (cover.startsWith('/') ? cover : '/' + cover)
+                            }
+                            latestComics.push(new Comic({
+                                id: id,
+                                title: match[3].trim(),
+                                cover: cover,
+                                tags: [],
+                                description: ""
+                            }))
+                        }
+                    }
+                    return latestComics.slice(0, 20) 
                 }
 
-                let hotComics = parseHotCarousel(res.body)
-                let latestComics = parseLatestComics(res.body)
+                let res = null;
+                let origin = baseUrl;
+                try {
+                    res = await this.fetchWithRetry(baseUrl, { "User-Agent": YKMHSource.PC_UA }, 2);
+                } catch (_) {
+                    origin = mobileBaseUrl;
+                    res = await this.fetchWithRetry(mobileBaseUrl, { "User-Agent": YKMHSource.MOBILE_UA }, 2);
+                }
 
-                return [
-                    {
-                        title: "热门推荐",
-                        comics: hotComics
-                    },
-                    {
-                        title: "最新更新",
-                        comics: latestComics
-                    }
-                ]
+                let hotComics = parseHotCarousel(res.body, origin)
+                let latestComics = parseLatestComics(res.body, origin)
+                if (hotComics.length === 0 && latestComics.length === 0 && origin === baseUrl) {
+                    origin = mobileBaseUrl;
+                    res = await this.fetchWithRetry(mobileBaseUrl, { "User-Agent": YKMHSource.MOBILE_UA }, 2);
+                    hotComics = parseHotCarousel(res.body, origin);
+                    latestComics = parseLatestComics(res.body, origin);
+                }
+
+                let parts = []
+                if (hotComics.length > 0) parts.push({ title: "热门推荐", comics: hotComics })
+                if (latestComics.length > 0) parts.push({ title: "最新更新", comics: latestComics })
+                return parts
             }
         }
     ]
@@ -299,33 +404,26 @@ class YKMHSource extends ComicSource {
 
     categoryComics = {
         load: async (category, param, options, page) => {
-            let sort = "";
-            temp = options[1].split("-")[0]
-            if(temp==0){sort=""}else{sort="-"}
-            sort = sort + options[0].split("-")[0]
-            let url;
-            if (param === "" || param === undefined) {
-                url = `https://www.ykmh.net/list/${sort}/?page=${page}`;
-            } else {
-                url = `https://www.ykmh.net/list/${param}/${sort}/${page}/`;
-            }
+            let baseUrl = this.baseUrl;
+            let mobileBaseUrl = this.mobileBaseUrl;
+            let opt0 = (options && options[0]) ? options[0].split("-")[0] : "update";
+            let opt1 = (options && options[1]) ? options[1].split("-")[0] : "0";
+            let sort = (opt1 == 0 ? "" : "-") + opt0;
+            let pathStr = (param === "" || param === undefined)
+                ? `/list/${sort}/?page=${page}`
+                : `/list/${param}/${sort}/${page}/`;
 
-            let res = await Network.get(url);
-
-            if (res.status !== 200) {
-                throw `Invalid status code: ${res.status}`;
-            }
-            function parseComicsList(html) {
+            function parseComicsList(html, origin) {
                 let comics = []
                 let comicPattern = /<li class="list-comic" data-key="(\d+)">\s*<a class="comic_img"\s+href="([^"]+)"><img src="([^"]+)" alt="([^"]*)"[^>]*><\/a>\s*<span class="comic_list_det"[^>]*>\s*<h3><a href="[^"]*">([^<]+)<\/a><\/h3>/g
-                
                 let match
                 while ((match = comicPattern.exec(html)) !== null) {
                     let cover = match[3]
-                    if (!cover.startsWith('http')) {
-                        cover = 'https://www.ykmh.net' + (cover.startsWith('/') ? cover : '/' + cover)
+                    if (cover.startsWith('//')) {
+                        cover = 'https:' + cover
+                    } else if (!cover.startsWith('http')) {
+                        cover = origin + (cover.startsWith('/') ? cover : '/' + cover)
                     }
-                    
                     comics.push(new Comic({
                         id: match[2],
                         title: match[5] || match[4], 
@@ -334,11 +432,42 @@ class YKMHSource extends ComicSource {
                         description: ""
                     }))
                 }
-                
+                if (comics.length === 0) {
+                    let mobilePattern = /<a class="ImgA" href="([^"]+)"[^>]*><(?:mip-)?img[^>]+src="([^"]+)"[^>]*>(?:<\/mip-img>)?<\/a>\s*<a class="txtA" href="[^"]+">([^<]+)<\/a>/g
+                    let seen = new Set()
+                    while ((match = mobilePattern.exec(html)) !== null) {
+                        if (seen.has(match[1])) continue
+                        seen.add(match[1])
+                        let cover = match[2]
+                        if (cover.startsWith('//')) cover = 'https:' + cover
+                        else if (!cover.startsWith('http')) cover = origin + (cover.startsWith('/') ? cover : '/' + cover)
+                        comics.push(new Comic({
+                            id: match[1],
+                            title: match[3].trim(),
+                            cover: cover,
+                            tags: [],
+                            description: ""
+                        }))
+                    }
+                }
                 return comics
             }
 
-            let comics = parseComicsList(res.body)
+            let res = null;
+            let origin = baseUrl;
+            try {
+                res = await this.fetchWithRetry(`${baseUrl}${pathStr}`, { "User-Agent": YKMHSource.PC_UA }, 2);
+            } catch (_) {
+                origin = mobileBaseUrl;
+                res = await this.fetchWithRetry(`${mobileBaseUrl}${pathStr}`, { "User-Agent": YKMHSource.MOBILE_UA }, 2);
+            }
+
+            let comics = parseComicsList(res.body, origin)
+            if (comics.length === 0 && origin === baseUrl) {
+                origin = mobileBaseUrl;
+                res = await this.fetchWithRetry(`${mobileBaseUrl}${pathStr}`, { "User-Agent": YKMHSource.MOBILE_UA }, 2);
+                comics = parseComicsList(res.body, origin);
+            }
 
             let maxPage = 1
             let pagePattern = /<li class="last"><a href="[^"]*\/(\d+)\/" data-page="\d+">尾页<\/a><\/li>/
@@ -374,18 +503,16 @@ class YKMHSource extends ComicSource {
     /// search related
     search = {
         load: async (keyword, options, page) => {
+            let baseUrl = this.baseUrl;
             let encodedKeyword = encodeURIComponent(keyword);
             let url;
             if (page && page > 1) {
-                url = `https://www.ykmh.net/search/?keywords=${encodedKeyword}&page=${page}`;
+                url = `${baseUrl}/search/?keywords=${encodedKeyword}&page=${page}`;
             } else {
-                url = `https://www.ykmh.net/search/?keywords=${encodedKeyword}`;
+                url = `${baseUrl}/search/?keywords=${encodedKeyword}`;
             }
             
-            let res = await Network.get(url);
-            if (res.status !== 200) {
-                throw `Request Error: ${res.status}`;
-            }
+            let res = await this.fetchWithRetry(url);
             function parseSearchResults(html) {
                 let comics = []
                 let comicPattern = /<li class="list-comic" data-key="(\d+)"><a class="image-link"\s+href="([^"]+)"\s+title="([^"]+)"><img src="([^"]+)"[^>]*><\/a>\s*<p><a href="[^"]*"[^>]*>([^<]+)<\/a><\/p>\s*<p class="auth"><a href="[^"]*">([^<]*)<\/a><\/p>\s*<p class="newPage">([^<]*)<\/p>/g
@@ -393,8 +520,10 @@ class YKMHSource extends ComicSource {
                 let match
                 while ((match = comicPattern.exec(html)) !== null) {
                     let cover = match[4]
-                    if (!cover.startsWith('http')) {
-                        cover = 'https://www.ykmh.net' + (cover.startsWith('/') ? cover : '/' + cover)
+                    if (cover.startsWith('//')) {
+                        cover = 'https:' + cover
+                    } else if (!cover.startsWith('http')) {
+                        cover = baseUrl + (cover.startsWith('/') ? cover : '/' + cover)
                     }
                     comics.push(new Comic({
                         id: match[2], 
@@ -439,28 +568,28 @@ class YKMHSource extends ComicSource {
             if (!id || typeof id !== 'string') {
                 throw "ID不能为空";
             }
-            let targetUrl = id;
-            if (id.startsWith('https://www.ykmh.net/')) {
-                targetUrl = id.replace('https://www.ykmh.net/', 'https://m.ykmh.net/');
-            } 
-            else if (id.startsWith('/')) {
-                targetUrl = 'https://m.ykmh.net' + id;
-            } 
-            else {
-                targetUrl = 'https://m.ykmh.net/' + id;
-            }
-            
+            let mobileBaseUrl = this.mobileBaseUrl;
+            let wwwBaseUrl = this.baseUrl;
+            let targetUrl = this.normalizeUrl(id, true);
+            let desktopUrl = this.normalizeUrl(id, false);
             if (!targetUrl.endsWith('/')) {
                 targetUrl += '/';
             }
+            if (!desktopUrl.endsWith('/')) {
+                desktopUrl += '/';
+            }
 
-            let res = await Network.get(targetUrl, {
-                headers: {
-                    'User-Agent': 'Mozilla/5.0 (Linux; Android 6.0; Nexus 5 Build/MRA58N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Mobile Safari/537.36 Edg/139.0.0.0'
-                }
-            });
-            if (res.status !== 200) {
-                throw `请求失败，状态码: ${res.status}，URL: ${targetUrl}`;
+            let res;
+            try {
+                res = await this.fetchWithRetry(targetUrl, {
+                    'User-Agent': YKMHSource.MOBILE_UA,
+                    'Referer': `${mobileBaseUrl}/`
+                }, 3);
+            } catch (mobileErr) {
+                res = await this.fetchWithRetry(desktopUrl, {
+                    'User-Agent': YKMHSource.PC_UA,
+                    'Referer': `${wwwBaseUrl}/`
+                }, 2);
             }
 
             function parseComicInfo(html) {
@@ -477,7 +606,8 @@ class YKMHSource extends ComicSource {
                     }
                     let title = "未知标题";
                     try {
-                        let titleMatch = html.match(/<div class="BarTit" id="comicName">([^<]+)<\/div>/);
+                        let titleMatch = html.match(/<div class="BarTit" id="comicName">([^<]+)<\/div>/)
+                            || html.match(/<h1[^>]*>([^<]+)<\/h1>/);
                         if (titleMatch && titleMatch[1]) {
                             title = titleMatch[1].trim();
                         }
@@ -485,32 +615,26 @@ class YKMHSource extends ComicSource {
                         console.warn("解析标题失败:", e);
                     }
 
-                    let cover = "https://m.ykmh.net/images/default/cover.png";
+                    let cover = `${mobileBaseUrl}/images/default/cover.png`;
                     try {
-                        let coverMatch = html.match(/<div class="pic" id="Cover">\s*<mip-img src="([^"]+)"/);
+                        let coverMatch = html.match(/<div class="pic" id="Cover">\s*<mip-img src="([^"]+)"/)
+                            || html.match(/<div class="comic_i_img"[\s\S]{0,200}?<img[^>]+src="([^"]+)"/)
+                            || html.match(/<mip-img src="([^"]+)"/);
                         if (coverMatch && coverMatch[1]) {
                             cover = coverMatch[1];
-                        } else {
-                            let backupMatch = html.match(/<mip-img src="([^"]+)"/);
-                            if (backupMatch && backupMatch[1]) {
-                                cover = backupMatch[1];
-                            }
                         }
+                        if (cover.startsWith('//')) cover = 'https:' + cover;
                     } catch (e) {
                         console.warn("解析封面失败:", e);
                     }
                     let author = "未知作者";
                     try {
-                        let authorMatch = html.match(/<p class="txtItme">\s*<span class="icon icon01"><\/span>\s*<a href="[^"]*">([^<]+)<\/a>\s*<\/p>/);
+                        let authorMatch = html.match(/<p class="txtItme">\s*<span class="icon icon01"><\/span>\s*<a href="[^"]*">([^<]+)<\/a>\s*<\/p>/)
+                            || html.match(/<span class="icon icon01"><\/span>\s*<a href="[^"]*">([^<]+)<\/a>/)
+                            || html.match(/<li>\s*作者[：:]\s*<a[^>]*>([^<]+)<\/a>/);
                         if (authorMatch && authorMatch[1]) {
                             author = authorMatch[1].trim();
-                        } else {
-                            let authorMatch2 = html.match(/<span class="icon icon01"><\/span>\s*<a href="[^"]*">([^<]+)<\/a>/);
-                            if (authorMatch2 && authorMatch2[1]) {
-                                author = authorMatch2[1].trim();
-                            }
                         }
-                        console.log("解析到作者:", author);
                     } catch (e) {
                         console.warn("解析作者失败:", e);
                     }
@@ -606,7 +730,7 @@ class YKMHSource extends ComicSource {
                                             let chapterUrl = chapterMatch[1];
                                             let chapterTitle = chapterMatch[2].trim();                                    
                                             if (!chapterUrl.startsWith('http')) {
-                                                chapterUrl = 'https://m.ykmh.net' + (chapterUrl.startsWith('/') ? chapterUrl : '/' + chapterUrl);
+                                                chapterUrl = mobileBaseUrl + (chapterUrl.startsWith('/') ? chapterUrl : '/' + chapterUrl);
                                             }
                                             groupChapters.set(chapterUrl, chapterTitle);
                                             let finalChapterTitle = chapterTitle;
@@ -641,7 +765,7 @@ class YKMHSource extends ComicSource {
                                     let chapterUrl = match[1];
                                     let chapterTitle = match[2].trim();
                                     if (!chapterUrl.startsWith('http')) {
-                                        chapterUrl = 'https://m.ykmh.net' + (chapterUrl.startsWith('/') ? chapterUrl : '/' + chapterUrl);
+                                        chapterUrl = mobileBaseUrl + (chapterUrl.startsWith('/') ? chapterUrl : '/' + chapterUrl);
                                     }
                                     
                                     allChaptersMap.set(chapterUrl, chapterTitle);
@@ -788,32 +912,30 @@ class YKMHSource extends ComicSource {
             if (!epId || typeof epId !== 'string') {
                 throw "章节ID不能为空";
             }
-            let chapterUrl = epId;
-            if (!chapterUrl.startsWith('http')) {
-                chapterUrl = 'https://m.ykmh.net' + (chapterUrl.startsWith('/') ? chapterUrl : '/' + chapterUrl);
-            } else if (chapterUrl.startsWith('https://www.ykmh.net/')) {
-                chapterUrl = chapterUrl.replace('https://www.ykmh.net/', 'https://m.ykmh.net/');
-            }
-            let res = await Network.get(chapterUrl, {
-                headers: {
-                    'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 14_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/14.0 Mobile/15E148 Safari/604.1'
-                }
-            });
-            if (res.status !== 200) {
-                throw `请求章节失败，状态码: ${res.status}`;
-            }
-            function parseChapterImages(html) {
+            let mobileBaseUrl = this.mobileBaseUrl;
+            let wwwBaseUrl = this.baseUrl;
+            let mobileUrl = this.normalizeUrl(epId, true);
+            let desktopUrl = this.normalizeUrl(epId, false);
+
+            function parseChapterImages(html, fallbackOrigin) {
                 let images = [];
-                let scriptMatch = html.match(/var\s+chapterImages\s*=\s*(\[.*?\]);/);
+                let pathMatch = html.match(/var\s+chapterPath\s*=\s*["']([^"']*)["']\s*;/);
+                let chapterPath = pathMatch ? pathMatch[1] : "";
+                let scriptMatch = html.match(/var\s+chapterImages\s*=\s*(\[[\s\S]*?\]);/);
                 if (scriptMatch) {
                     try {
                         let imageList = JSON.parse(scriptMatch[1]);
                         images = imageList.map(img => {
-                            if (!img.startsWith('http')) {
-                                return 'https://m.ykmh.net' + (img.startsWith('/') ? img : '/' + img);
+                            if (typeof img !== "string") return "";
+                            let cleaned = img.trim();
+                            if (!cleaned) return "";
+                            if (cleaned.startsWith("//")) return "https:" + cleaned;
+                            if (/^https?:\/\//i.test(cleaned)) return cleaned;
+                            if (chapterPath && !cleaned.startsWith("/")) {
+                                cleaned = chapterPath + cleaned;
                             }
-                            return img;
-                        });
+                            return fallbackOrigin + (cleaned.startsWith('/') ? cleaned : '/' + cleaned);
+                        }).filter(Boolean);
                     } catch (e) {
                     }
                 }
@@ -827,46 +949,66 @@ class YKMHSource extends ComicSource {
                             imgSrc.includes('banner')) {
                             continue;
                         }
-                        
-                        if (!imgSrc.startsWith('http')) {
-                            imgSrc = 'https://m.ykmh.net' + (imgSrc.startsWith('/') ? imgSrc : '/' + imgSrc);
+                        if (imgSrc.startsWith('//')) {
+                            imgSrc = 'https:' + imgSrc;
+                        } else if (!imgSrc.startsWith('http')) {
+                            imgSrc = fallbackOrigin + (imgSrc.startsWith('/') ? imgSrc : '/' + imgSrc);
                         }
-                        
                         images.push(imgSrc);
                     }
                 }
                 if (images.length === 0) {
                     let containerPattern = /<div[^>]*class="[^"]*chapter[^"]*"[^>]*>(.*?)<\/div>/gs;
                     let containerMatch = html.match(containerPattern);
-                    
                     if (containerMatch) {
-                        let containerHtml = containerMatch[1];
+                        let containerHtml = containerMatch[1] || containerMatch[0];
                         let imgPattern = /<img[^>]+src="([^"]+)"/g;
                         let match;
                         while ((match = imgPattern.exec(containerHtml)) !== null) {
                             let imgSrc = match[1];
-                            if (!imgSrc.startsWith('http')) {
-                                imgSrc = 'https://m.ykmh.net' + (imgSrc.startsWith('/') ? imgSrc : '/' + imgSrc);
+                            if (imgSrc.startsWith('//')) {
+                                imgSrc = 'https:' + imgSrc;
+                            } else if (!imgSrc.startsWith('http')) {
+                                imgSrc = fallbackOrigin + (imgSrc.startsWith('/') ? imgSrc : '/' + imgSrc);
                             }
                             images.push(imgSrc);
                         }
                     }
                 }
-                
                 return images;
             }
 
-            try {
-                let images = parseChapterImages(res.body);
-                if (images.length === 0) {
-                    console.warn("未找到章节图片，可能需要进一步的页面解析");
+            const candidates = [
+                { url: mobileUrl, origin: mobileBaseUrl, ua: YKMHSource.MOBILE_UA },
+                { url: desktopUrl, origin: wwwBaseUrl, ua: YKMHSource.PC_UA },
+            ];
+            let lastErr = null;
+            for (const c of candidates) {
+                try {
+                    let res = await this.fetchWithRetry(c.url, {
+                        'User-Agent': c.ua,
+                        'Referer': `${c.origin}/`,
+                    }, 2);
+                    let images = parseChapterImages(res.body || "", c.origin);
+                    if (images.length > 0) {
+                        return { images };
+                    }
+                } catch (err) {
+                    lastErr = err;
                 }
-                
-                return { images: images || [] };
-                
-            } catch (error) {
-                throw `解析章节图片失败: ${error.message || error}`;
             }
+            if (lastErr) {
+                throw `请求章节失败: ${lastErr.message || lastErr}`;
+            }
+            throw "未找到章节图片，请稍后重试或检查站点域名设置";
+        },
+        onImageLoad: (url, comicId, epId) => {
+            return {
+                headers: {
+                    'User-Agent': YKMHSource.PC_UA,
+                    'Referer': `${this.baseUrl}/`,
+                }
+            };
         },
         onClickTag: (namespace, tag) => {
             if (namespace === "标签") {

@@ -1,244 +1,244 @@
 [
   {
     "name": "漫蛙吧（图片修复版）",
-    "fileName": "manwaba_fixed.js",
+    "fileName": "sources/manwaba_fixed.js",
     "key": "manwaba_imagefix",
     "version": "1.0.8",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/manwaba_fixed.js"
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/manwaba_fixed.js"
   },
   {
     "name": "包子漫画",
-    "fileName": "baozi.js",
+    "fileName": "sources/baozi.js",
     "key": "baozi",
     "version": "1.2.0",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/baozi.js"
-  },
-  {
-    "name": "拷贝漫画",
-    "fileName": "copy_manga.js",
-    "key": "copy_manga",
-    "version": "1.4.4",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/copy_manga.js"
-  },
-  {
-    "name": "香香腐宅",
-    "fileName": "boylove.js",
-    "key": "boylove",
-    "version": "1.0.0",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/boylove.js"
-  },
-  {
-    "name": "拷贝漫画(多账号)",
-    "fileName": "copy_manga_multi_accounts.js",
-    "key": "copy_manga_multi_accounts",
-    "version": "1.4.1",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/copy_manga_multi_accounts.js"
-  },
-  {
-    "name": "Komiic",
-    "fileName": "komiic.js",
-    "key": "Komiic",
-    "version": "1.0.3",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/komiic.js"
-  },
-  {
-    "name": "Picacg",
-    "fileName": "picacg.js",
-    "key": "picacg",
-    "version": "1.0.6",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/picacg.js"
-  },
-  {
-    "name": "nhentai",
-    "fileName": "nhentai.js",
-    "key": "nhentai",
-    "version": "1.1.0",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/nhentai.js"
-  },
-  {
-    "name": "紳士漫畫",
-    "fileName": "wnacg.js",
-    "key": "wnacg",
-    "version": "1.0.6",
-    "description": "紳士漫畫漫畫源, 不能使用時請嘗試更換URL",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/wnacg.js"
-  },
-  {
-    "name": "ehentai",
-    "fileName": "ehentai.js",
-    "key": "ehentai",
-    "version": "1.2.0",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/ehentai.js"
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/baozi.js"
   },
   {
     "name": "禁漫天堂",
-    "fileName": "jm.js",
+    "fileName": "sources/jm.js",
     "key": "jm",
     "version": "1.4.1",
     "description": "禁漫天堂漫畫源, 不能使用時請嘗試切換分流",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/jm.js"
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/jm.js"
   },
   {
-    "name": "MangaDex",
-    "fileName": "manga_dex.js",
-    "key": "manga_dex",
-    "version": "1.2.0",
-    "description": "Forum login and comments are supported.",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/manga_dex.js"
+    "name": "拷贝漫画",
+    "fileName": "sources/copy_manga.js",
+    "key": "copy_manga",
+    "version": "1.4.4",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/copy_manga.js"
   },
   {
-    "name": "爱看漫",
-    "fileName": "ikmmh.js",
-    "key": "ikmmh",
-    "version": "1.0.6",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/ikmmh.js"
-  },
-  {
-    "name": "少年ジャンプ＋",
-    "fileName": "shonen_jump_plus.js",
-    "key": "shonen_jump_plus",
-    "version": "1.1.1",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/shonen_jump_plus.js"
-  },
-  {
-    "name": "hitomi.la",
-    "fileName": "hitomi.js",
-    "key": "hitomi",
-    "version": "1.1.2",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/hitomi.js"
-  },
-  {
-    "name": "comick",
-    "fileName": "comick.js",
-    "key": "comick",
-    "version": "1.2.0",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/comick.js"
-  },
-  {
-    "name": "优酷漫画",
-    "fileName": "ykmh.js",
-    "key": "ykmh",
+    "name": "香香腐宅",
+    "fileName": "sources/boylove.js",
+    "key": "boylove",
     "version": "1.0.0",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/ykmh.js"
-  },
-  {
-    "name": "再漫画",
-    "fileName": "zaimanhua.js",
-    "key": "zaimanhua",
-    "version": "1.0.2",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/zaimanhua.js"
-  },
-  {
-    "name": "漫画柜",
-    "fileName": "manhuagui.js",
-    "key": "ManHuaGui",
-    "version": "1.2.1",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/manhuagui.js"
-  },
-  {
-    "name": "Lanraragi",
-    "fileName": "lanraragi.js",
-    "key": "lanraragi",
-    "version": "1.2.0",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/lanraragi.js"
-  },
-  {
-    "name": "Komga",
-    "fileName": "komga.js",
-    "key": "komga",
-    "version": "1.0.0",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/komga.js"
-  },
-  {
-    "name": "カドコミ",
-    "fileName": "comic_walker.js",
-    "key": "comic_walker",
-    "version": "1.0.1",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/comic_walker.js"
-  },
-  {
-    "name": "漫画1234",
-    "fileName": "mh1234.js",
-    "key": "mh1234",
-    "version": "1.0.0",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/mh1234.js"
-  },
-  {
-    "name": "CCC追漫台",
-    "fileName": "ccc.js",
-    "key": "ccc",
-    "version": "1.0.1",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/ccc.js"
-  },
-  {
-    "name": "GoDa漫画",
-    "fileName": "goda.js",
-    "key": "goda",
-    "version": "1.2.1",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/goda.js"
-  },
-  {
-    "name": "18漫画",
-    "fileName": "mh18.js",
-    "key": "mh18",
-    "version": "1.0.0",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/mh18.js"
-  },
-  {
-    "name": "漫小肆",
-    "fileName": "mxs.js",
-    "key": "mxs",
-    "version": "1.0.0",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/mxs.js"
-  },
-  {
-    "name": "漫画人",
-    "fileName": "manhuaren.js",
-    "key": "manhuaren",
-    "version": "1.0.0",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/manhuaren.js"
-  },
-  {
-    "name": "H-Comic",
-    "fileName": "hcomic.js",
-    "key": "hcomic",
-    "version": "1.0.0",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/hcomic.js"
-  },
-  {
-    "name": "jcomic.net",
-    "fileName": "jcomic.js",
-    "key": "jcomic",
-    "version": "1.0.0",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/jcomic.js"
-  },
-  {
-    "name": "热辣漫画",
-    "fileName": "hot_manga.js",
-    "key": "hot_manga",
-    "version": "1.0.0",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/hot_manga.js"
-  },
-  {
-    "name": "Kavita",
-    "fileName": "kavita.js",
-    "key": "kavita",
-    "version": "1.0.0",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/kavita.js"
-  },
-  {
-    "name": "MYCOMIC",
-    "fileName": "mycomic.js",
-    "key": "mycomic",
-    "version": "1.1.0",
-    "description": "mycomic.com漫画源, 遇到Cloudflare验证请在源设置中登录",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/mycomic.js"
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/boylove.js"
   },
   {
     "name": "百合会",
-    "fileName": "baihehui.js",
+    "fileName": "sources/baihehui.js",
     "key": "baihehui",
     "version": "1.0.0",
-    "url": "https://raw.githubusercontent.com/YongkeDet/venera-configs/main/baihehui.js"
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/baihehui.js"
+  },
+  {
+    "name": "CCC追漫台",
+    "fileName": "sources/ccc.js",
+    "key": "ccc",
+    "version": "1.0.1",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/ccc.js"
+  },
+  {
+    "name": "カドコミ",
+    "fileName": "sources/comic_walker.js",
+    "key": "comic_walker",
+    "version": "1.0.1",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/comic_walker.js"
+  },
+  {
+    "name": "comick",
+    "fileName": "sources/comick.js",
+    "key": "comick",
+    "version": "1.2.0",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/comick.js"
+  },
+  {
+    "name": "拷贝漫画(多账号)",
+    "fileName": "sources/copy_manga_multi_accounts.js",
+    "key": "copy_manga_multi_accounts",
+    "version": "1.4.1",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/copy_manga_multi_accounts.js"
+  },
+  {
+    "name": "ehentai",
+    "fileName": "sources/ehentai.js",
+    "key": "ehentai",
+    "version": "1.2.0",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/ehentai.js"
+  },
+  {
+    "name": "GoDa漫画",
+    "fileName": "sources/goda.js",
+    "key": "goda",
+    "version": "1.2.1",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/goda.js"
+  },
+  {
+    "name": "H-Comic",
+    "fileName": "sources/hcomic.js",
+    "key": "hcomic",
+    "version": "1.0.0",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/hcomic.js"
+  },
+  {
+    "name": "hitomi.la",
+    "fileName": "sources/hitomi.js",
+    "key": "hitomi",
+    "version": "1.1.2",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/hitomi.js"
+  },
+  {
+    "name": "热辣漫画",
+    "fileName": "sources/hot_manga.js",
+    "key": "hot_manga",
+    "version": "1.0.0",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/hot_manga.js"
+  },
+  {
+    "name": "爱看漫",
+    "fileName": "sources/ikmmh.js",
+    "key": "ikmmh",
+    "version": "1.0.6",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/ikmmh.js"
+  },
+  {
+    "name": "jcomic.net",
+    "fileName": "sources/jcomic.js",
+    "key": "jcomic",
+    "version": "1.0.0",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/jcomic.js"
+  },
+  {
+    "name": "Kavita",
+    "fileName": "sources/kavita.js",
+    "key": "kavita",
+    "version": "1.0.0",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/kavita.js"
+  },
+  {
+    "name": "Komga",
+    "fileName": "sources/komga.js",
+    "key": "komga",
+    "version": "1.0.0",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/komga.js"
+  },
+  {
+    "name": "Komiic",
+    "fileName": "sources/komiic.js",
+    "key": "Komiic",
+    "version": "1.0.3",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/komiic.js"
+  },
+  {
+    "name": "Lanraragi",
+    "fileName": "sources/lanraragi.js",
+    "key": "lanraragi",
+    "version": "1.2.0",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/lanraragi.js"
+  },
+  {
+    "name": "MangaDex",
+    "fileName": "sources/manga_dex.js",
+    "key": "manga_dex",
+    "version": "1.2.0",
+    "description": "Forum login and comments are supported.",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/manga_dex.js"
+  },
+  {
+    "name": "漫画柜",
+    "fileName": "sources/manhuagui.js",
+    "key": "ManHuaGui",
+    "version": "1.2.1",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/manhuagui.js"
+  },
+  {
+    "name": "漫画人",
+    "fileName": "sources/manhuaren.js",
+    "key": "manhuaren",
+    "version": "1.0.0",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/manhuaren.js"
+  },
+  {
+    "name": "漫画1234",
+    "fileName": "sources/mh1234.js",
+    "key": "mh1234",
+    "version": "1.0.0",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/mh1234.js"
+  },
+  {
+    "name": "18漫画",
+    "fileName": "sources/mh18.js",
+    "key": "mh18",
+    "version": "1.0.0",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/mh18.js"
+  },
+  {
+    "name": "漫小肆",
+    "fileName": "sources/mxs.js",
+    "key": "mxs",
+    "version": "1.0.0",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/mxs.js"
+  },
+  {
+    "name": "MYCOMIC",
+    "fileName": "sources/mycomic.js",
+    "key": "mycomic",
+    "version": "1.1.0",
+    "description": "mycomic.com漫画源, 遇到Cloudflare验证请在源设置中登录",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/mycomic.js"
+  },
+  {
+    "name": "nhentai",
+    "fileName": "sources/nhentai.js",
+    "key": "nhentai",
+    "version": "1.1.0",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/nhentai.js"
+  },
+  {
+    "name": "Picacg",
+    "fileName": "sources/picacg.js",
+    "key": "picacg",
+    "version": "1.0.6",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/picacg.js"
+  },
+  {
+    "name": "少年ジャンプ＋",
+    "fileName": "sources/shonen_jump_plus.js",
+    "key": "shonen_jump_plus",
+    "version": "1.1.1",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/shonen_jump_plus.js"
+  },
+  {
+    "name": "紳士漫畫",
+    "fileName": "sources/wnacg.js",
+    "key": "wnacg",
+    "version": "1.0.6",
+    "description": "紳士漫畫漫畫源, 不能使用時請嘗試更換URL",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/wnacg.js"
+  },
+  {
+    "name": "优酷漫画",
+    "fileName": "sources/ykmh.js",
+    "key": "ykmh",
+    "version": "1.0.0",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/ykmh.js"
+  },
+  {
+    "name": "再漫画",
+    "fileName": "sources/zaimanhua.js",
+    "key": "zaimanhua",
+    "version": "1.0.2",
+    "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/zaimanhua.js"
   }
 ]

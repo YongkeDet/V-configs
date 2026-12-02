@@ -1,12 +1,12 @@
 /**
- * 漫蛙吧：图片解密、分类与搜索优化版（2026-12-02）
+ * 漫蛙：图片解密、分类与搜索优化版（2026-12-02）
  * 基于 venera-app/venera-configs 的 manwaba.js 1.0.3。
  * 图片加密格式参考 AXmishell 在 PR #314 的提交：
  * https://github.com/venera-app/venera-configs/pull/314
  * commit: 5a6ee5fe9cce7da56d310768d5c7c37e3d71aeff
  *
  * 导入：漫画源 -> 使用配置文件 -> 选择本文件。
- * 导入后，从“漫蛙吧（图片修复版）”搜索并打开漫画。
+ * 导入后，从“漫蛙”搜索并打开漫画。
  * 使用独立 key，旧收藏和阅读历史仍关联原来的漫蛙源。
  * GitHub 托管版：可从配置内的 url 获取后续更新。
  * 1.0.6：分类直连当前域名；使用 dart:io 保留 POST 并处理 301/302/307/308。
@@ -14,17 +14,18 @@
  * 1.0.8：移除已失效/污染域名 mwuu.cc 与重定向域名 manwaxu.cc，改用当前直连线路；
  *        支持从官方发布页（mwmw.cc / manwami.cc）动态发现线路并自动容灾切换；
  *        修复章节接口 image_source 参数与多页章节拉取，统一重写失效图床并新增线路/图床设置。
+ * 1.0.9：名称简化为“漫蛙”。
  */
 class ManWaBa extends ComicSource {
   // Note: The fields which are marked as [Optional] should be removed if not used
 
   // name of the source
-  name = "漫蛙吧（图片修复版）";
+  name = "漫蛙";
 
   // unique id of the source
   key = "manwaba_imagefix";
 
-  version = "1.0.8";
+  version = "1.0.9";
 
   minAppVersion = "1.4.0";
 

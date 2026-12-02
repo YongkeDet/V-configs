@@ -1,9 +1,9 @@
 [
   {
-    "name": "漫蛙吧（图片修复版）",
+    "name": "漫蛙",
     "fileName": "sources/manwaba_fixed.js",
     "key": "manwaba_imagefix",
-    "version": "1.0.8",
+    "version": "1.0.9",
     "url": "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/manwaba_fixed.js"
   },
   {

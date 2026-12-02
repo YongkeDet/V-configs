@@ -4,7 +4,7 @@ class ManHuaGui extends ComicSource {
 
   key = "ManHuaGui";
 
-  version = "1.2.1";
+  version = "1.2.2";
 
   minAppVersion = "1.4.0";
 
@@ -96,8 +96,10 @@ class ManHuaGui extends ComicSource {
       "upgrade-insecure-requests": "1",
       Referer: "https://www.manhuagui.com/",
       "Referrer-Policy": "strict-origin-when-cross-origin",
-      cookie: mhg_cookie
     };
+    if (mhg_cookie) {
+      headers.cookie = mhg_cookie;
+    }
     let res = await Network.get(url, headers);
     if (res.status !== 200) {
       throw "Invalid status code: " + res.status;
@@ -140,11 +142,17 @@ class ManHuaGui extends ComicSource {
 
   parseComic(e) {
     let simple = this.parseSimpleComic(e);
+    if (!simple) return null;
     let sl = e.querySelector(".sl");
     let status = sl ? "连载" : "完结";
-    let tmp = e.querySelector(".updateon").childNodes;
-    let update = tmp[0].replace("更新于：", "").trim();
-    let tags = [status, update];
+    let updateEl = e.querySelector(".updateon");
+    let update = "";
+    if (updateEl) {
+      let tmp = updateEl.childNodes;
+      let rawUpdate = tmp && tmp.length > 0 ? (typeof tmp[0] === "string" ? tmp[0] : (tmp[0].text || "")) : updateEl.text;
+      update = (rawUpdate || "").replace("更新于：", "").trim();
+    }
+    let tags = update ? [status, update] : [status];
 
     return new Comic({
       id: simple.id,
@@ -152,7 +160,6 @@ class ManHuaGui extends ComicSource {
       cover: simple.cover,
       description: simple.description,
       tags,
-      author,
     });
   }
   /**
@@ -1035,19 +1042,48 @@ class ManHuaGui extends ComicSource {
     loadEp: async (comicId, epId) => {
       let url = `${this.baseUrl}/comic/${comicId}/${epId}.html`;
       let document = await this.getHtml(url);
-      let script = document.querySelectorAll("script")[4].innerHTML;
-      let infos = this.getImgInfos(script);
+      try {
+        let scripts = document.querySelectorAll("script") || [];
+        let script = null;
+        for (let s of scripts) {
+          let content = s.innerHTML || s.text || "";
+          if (
+            content.includes("function(p,a,c,k,e,d)") &&
+            (content.includes("}(") || content.includes("eval"))
+          ) {
+            script = content;
+            break;
+          }
+        }
+        if (!script) {
+          let errTip = document.querySelector(".tip, .error, .warning")?.text?.trim();
+          throw new Error(
+            errTip
+              ? `未找到章节图片数据：${errTip}`
+              : "未找到章节图片数据，可能该章节已被屏蔽、下架或需要登录查看"
+          );
+        }
 
-      let imgDomain = `https://us.hamreus.com`;
-      let images = [];
-      for (let f of infos.files) {
-        let imgUrl =
-          imgDomain + infos.path + f + `?e=${infos.sl.e}&m=${infos.sl.m}`;
-        images.push(imgUrl);
+        let infos = this.getImgInfos(script);
+        if (!infos || !Array.isArray(infos.files) || infos.files.length === 0 || !infos.path) {
+          throw new Error("章节图片数据解析为空，请稍后重试");
+        }
+
+        let imgDomain = `https://us.hamreus.com`;
+        let query = infos.sl && infos.sl.e != null && infos.sl.m != null
+          ? `?e=${infos.sl.e}&m=${infos.sl.m}`
+          : "";
+        let images = [];
+        for (let f of infos.files) {
+          let imgUrl = imgDomain + infos.path + f + query;
+          images.push(imgUrl);
+        }
+        return {
+          images,
+        };
+      } finally {
+        document.dispose();
       }
-      return {
-        images,
-      };
     },
     /**
      * [Optional] provide configs for an image loading

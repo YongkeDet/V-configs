@@ -1,10 +1,10 @@
 class CopyManga extends ComicSource {
 
-    name = "拷贝漫画M"
+    name = "拷贝漫画(多账号)"
 
     key = "copy_manga_multi_accounts"
 
-    version = "1.4.1"
+    version = "1.4.5"
 
     minAppVersion = "1.6.0"
 
@@ -17,7 +17,7 @@ class CopyManga extends ComicSource {
         const reqIdUrl = "https://marketing.aiacgn.com/api/v2/adopr/query3/?format=json&ident=200100001";
         let reqId = "";
         try {
-            const response = await Network.get(reqIdUrl, this.headers);
+            const response = await this.networkGet(reqIdUrl, this.headers);
 
             if (response.status === 200) {
                 const data = JSON.parse(response.body);
@@ -33,6 +33,7 @@ class CopyManga extends ComicSource {
     }
 
     _headersForToken(token) {
+        let version = CopyManga.defaultCopyVersion;
         let secret = "M2FmMDg1OTAzMTEwMzJlZmUwNjYwNTUwYTA1NjNhNTM=";
 
         let now = new Date(Date.now());
@@ -54,13 +55,13 @@ class CopyManga extends ComicSource {
         );
 
         return {
-            "User-Agent": `COPY/3.0.6`,
+            "User-Agent": `COPY/${version}`,
             "source": "copyApp",
             "deviceinfo": this.deviceinfo,
             "dt": `${year}.${month}.${day}`,
             "platform": "3",
-            "referer": `com.copymanga.app-3.0.6`,
-            "version": "3.0.6",
+            "referer": `com.copymanga.app-${version}`,
+            "version": version,
             "device": this.device,
             "pseudoid": this.pseudoid,
             "Accept": "application/json",
@@ -72,7 +73,7 @@ class CopyManga extends ComicSource {
         };
     }
 
-    // static defaultCopyVersion = "3.0.6"
+    static defaultCopyVersion = "3.0.9"
 
     // static defaultCopyPlatform = "2"
 
@@ -156,16 +157,51 @@ class CopyManga extends ComicSource {
         return pseudoid;
     }
 
+    // 清除已保存的设备信息, 下次构造请求头时会重新生成
+    clearDeviceInfo() {
+        this.deleteData("_deviceinfo");
+        this.deleteData("_device");
+        this.deleteData("_pseudoid");
+    }
+
+    // 每次网络请求结束后调用; 若开启了对应设置则自动清除设备信息
+    afterRequest() {
+        if (this.loadSetting('auto_clear_device_info') === true) {
+            this.clearDeviceInfo();
+        }
+    }
+
+    async networkGet(url, headers) {
+        try {
+            return await Network.get(url, headers);
+        } finally {
+            this.afterRequest();
+        }
+    }
+
+    async networkPost(url, headers, data) {
+        try {
+            return await Network.post(url, headers, data);
+        } finally {
+            this.afterRequest();
+        }
+    }
+
     get apiUrl() {
-        return `https://${this.loadSetting('base_url')}`
+        let host = this.loadSetting('base_url');
+        if (typeof host !== "string" || !host.trim()) {
+            host = CopyManga.defaultApiUrl;
+        }
+        host = host.trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+        return `https://${host}`;
     }
 
     get copyRegion() {
-        return this.loadSetting('region') || this.defaultCopyRegion
+        return this.loadSetting('region') || CopyManga.defaultCopyRegion
     }
 
     get imageQuality() {
-        return this.loadSetting('image_quality') || this.defaultImageQuality
+        return this.loadSetting('image_quality') || CopyManga.defaultImageQuality
     }
 
     init() {
@@ -207,7 +243,7 @@ class CopyManga extends ComicSource {
     /// explore pages
     explore = [
         {
-            title: "拷贝漫画M",
+            title: "拷贝漫画(多账号)",
             type: "singlePageWithMultiPart",
             load: async () => {
                 let dataStr = await Network.get(
@@ -323,10 +359,10 @@ class CopyManga extends ComicSource {
     }
 
     category = {
-        title: "拷贝漫画M",
+        title: "拷贝漫画(多账号)",
         parts: [
             {
-                name: "拷贝漫画M",
+                name: "拷贝漫画(多账号)",
                 type: "fixed",
                 categories: ["排行"],
                 categoryParams: ["ranking"],
@@ -862,124 +898,152 @@ class CopyManga extends ComicSource {
         };
     }
 
+    // HTTP 200 也可能包含业务错误或空 results；临时限流与服务器错误最多重试两次。
+    async requestComicData(path, label) {
+        for (let attempt = 0; attempt < 3; attempt++) {
+            let res = await this.networkGet(`${this.apiUrl}${path}`, this.headers);
+            let data;
+            try {
+                data = JSON.parse(res.body);
+            } catch (_) {
+                data = null;
+            }
+            let message = typeof data?.message === "string" ? data.message.slice(0, 300) : "";
+            let code = Number(data?.code);
+            let rateLimited = (res.status === 210 || code === 210) &&
+                /Expected available in|访问过于频繁|訪問過於頻繁|请求过于频繁|請求過於頻繁/i.test(message);
+            let temporary = rateLimited || res.status === 429 || code === 429 ||
+                [500, 502, 503, 504].includes(res.status);
+            if (temporary && attempt < 2) {
+                let wait = 1000 * (attempt + 1);
+                let seconds = message.match(/Expected available in\s+(\d+(?:\.\d+)?)\s*seconds/i);
+                let retryAfter = res.headers?.["retry-after"] || res.headers?.["Retry-After"];
+                if (seconds) wait = Math.ceil(Number(seconds[1]) * 1000);
+                else if (retryAfter && /^\d+$/.test(String(retryAfter))) wait = Number(retryAfter) * 1000;
+                if (wait <= 60000) {
+                    await new Promise(resolve => setTimeout(resolve, Math.max(1000, wait)));
+                    continue;
+                }
+            }
+            if (res.status !== 200 || (data?.code != null && code !== 200)) {
+                let failureCode = res.status !== 200 ? res.status : data.code;
+                throw new Error(`${label}失败 (${failureCode})${message ? "：" + message : ""}`);
+            }
+            if (!data || !data.results || typeof data.results !== "object") {
+                throw new Error(`${label}返回空数据或无效数据，请重试或检查源的线路、API地址及登录状态`);
+            }
+            return data.results;
+        }
+    }
+
+    async getChapterGroup(id, path, name) {
+        let reqId = await this.getReqID();
+        let eps = new Map();
+        let offset = 0;
+        let total = null;
+        for (let page = 0; page < 1000; page++) {
+            // 所有分页保留第一页的参数；缺少 in_mainland/request_id 会使长篇目录返回 210。
+            let data = await this.requestComicData(
+                `/api/v3/comic/${encodeURIComponent(id)}/group/${encodeURIComponent(path)}/chapters` +
+                `?limit=100&offset=${offset}&in_mainland=true&request_id=${encodeURIComponent(reqId)}`,
+                `章节分组「${name}」第${page + 1}页`
+            );
+            if (!Array.isArray(data.list)) {
+                throw new Error(`章节分组「${name}」返回了无效列表`);
+            }
+            if (data.total != null && data.total !== "" &&
+                Number.isInteger(Number(data.total)) && Number(data.total) >= 0) {
+                total = Math.max(total ?? 0, Number(data.total));
+            }
+            if (data.offset != null && Number(data.offset) !== offset) {
+                throw new Error(`章节分组「${name}」返回了错误分页，请重试`);
+            }
+            if (data.list.length === 0) {
+                if (total !== null && offset < total) {
+                    throw new Error(`章节分组「${name}」未完整返回 (${offset}/${total})，请重试`);
+                }
+                return eps;
+            }
+            let oldSize = eps.size;
+            for (let chapter of data.list) {
+                if (!chapter || typeof chapter.uuid !== "string" || !chapter.uuid) {
+                    throw new Error(`章节分组「${name}」缺少章节ID，请重试`);
+                }
+                eps.set(chapter.uuid, chapter.name || "未命名章节");
+            }
+            if (eps.size === oldSize) {
+                throw new Error(`章节分组「${name}」返回了重复分页，请重试`);
+            }
+            offset += data.list.length;
+            if (total !== null && offset >= total) return eps;
+        }
+        throw new Error(`章节分组「${name}」超过分页上限，请重试`);
+    }
+
+    async getChapters(id, groups) {
+        let entries = Object.entries(groups || {}).filter(([, group]) => group && typeof group === "object");
+        if (entries.length === 0) entries = [["default", {path_word: "default", name: "默認"}]];
+        let result = new Map();
+        // 顺序请求，避免多版本、多分组漫画同时发送大量请求而触发限流。
+        for (let [key, group] of entries) {
+            if (group.count != null && group.count !== "" && Number(group.count) === 0) continue;
+            let path = group.path_word || key;
+            let name = group.name || path;
+            if (result.has(name)) name = `${name}（${path}）`;
+            result.set(name, await this.getChapterGroup(id, path, name));
+        }
+        if (this.isAppVersionAfter("1.3.0")) return result;
+        let merged = new Map();
+        for (let chapters of result.values()) {
+            for (let [chapterId, title] of chapters) merged.set(chapterId, title);
+        }
+        return merged;
+    }
+
     comic = {
         loadInfo: async (id) => {
-            let getChapters = async (id, groups) => {
-                let fetchSingle = async (id, path) => {
-                    let reqId = await this.getReqID();
-                    let res = await Network.get(
-                        `${this.apiUrl}/api/v3/comic/${id}/group/${path}/chapters?limit=100&offset=0&in_mainland=true&request_id=${reqId}`,
-                        this.headers
-                    );
-                    if (res.status !== 200) {
-                        throw `Invalid status code: ${res.status}`;
-                    }
-                    let data = JSON.parse(res.body);
-                    let eps = new Map();
-                    data.results.list.forEach((e) => {
-                        let title = e.name;
-                        let id = e.uuid;
-                        eps.set(id, title);
-                    });
-                    let maxChapter = data.results.total;
-                    if (maxChapter > 100) {
-                        let offset = 100;
-                        while (offset < maxChapter) {
-                            res = await Network.get(
-                                `${this.apiUrl}/api/v3/comic/${id}/group/${path}/chapters?limit=100&offset=${offset}`,
-                                this.headers
-                            );
-                            if (res.status !== 200) {
-                                throw `Invalid status code: ${res.status}`;
-                            }
-                            data = JSON.parse(res.body);
-                            data.results.list.forEach((e) => {
-                                let title = e.name;
-                                let id = e.uuid;
-                                eps.set(id, title)
-                            });
-                            offset += 100;
-                        }
-                    }
-                    return eps;
-                };
-                let keys = Object.keys(groups);
-                let result = {};
-                let futures = [];
-                for (let group of keys) {
-                    let path = groups[group]["path_word"];
-                    futures.push((async () => {
-                        result[group] = await fetchSingle(id, path);
-                    })());
-                }
-                await Promise.all(futures);
-                if (this.isAppVersionAfter("1.3.0")) {
-                    // 支持多分组
-                    let sortedResult = new Map();
-                    for (let key of keys) {
-                        let name = groups[key]["name"];
-                        sortedResult.set(name, result[key]);
-                    }
-                    return sortedResult;
-                } else {
-                    // 合并所有分组
-                    let merged = new Map();
-                    for (let key of keys) {
-                        for (let [k, v] of result[key]) {
-                            merged.set(k, v);
-                        }
-                    }
-                    return merged;
-                }
-            }
-
             let getFavoriteStatus = async (id) => {
-                let favAccounts = await this._checkFavoriteAccounts(id);
-                return favAccounts.length > 0;
-            }
+                try {
+                    let favAccounts = await this._checkFavoriteAccounts(id);
+                    return favAccounts.length > 0;
+                } catch (e) {
+                    console.log(`拷贝漫画(多账号)：${e}`);
+                    return null;
+                }
+            };
             let reqId = await this.getReqID();
-            let results = await Promise.all([
-                Network.get(
-                    `${this.apiUrl}/api/v3/comic2/${id}?in_mainland=true&request_id=${reqId}&platform=3`,
-                    this.headers
+            let [data, isFavorite] = await Promise.all([
+                this.requestComicData(
+                    `/api/v3/comic2/${encodeURIComponent(id)}?in_mainland=true&request_id=${encodeURIComponent(reqId)}&platform=3`,
+                    "漫画详情"
                 ),
-                getFavoriteStatus.bind(this)(id)
-            ])
-
-            if (results[0].status !== 200) {
-                throw `Invalid status code: ${res.status}`;
-            }
-
-            let data = JSON.parse(results[0].body).results;
+                getFavoriteStatus(id)
+            ]);
             let comicData = data.comic;
-
-            let title = comicData.name;
-            let cover = comicData.cover;
-            let authors = comicData.author.map(e => e.name);
+            if (!comicData || !comicData.name) throw new Error("漫画详情缺少作品信息，请重试");
+            let authorData = Array.isArray(comicData.author) ? comicData.author.filter(e => e?.name) : [];
+            let authors = authorData.map(e => e.name);
             // author_path_word_dict长度限制为最大100
-            if (Object.keys(this.author_path_word_dict).length > 100) {
+            if (!this.author_path_word_dict || Object.keys(this.author_path_word_dict).length > 100) {
                 this.author_path_word_dict = {};
             }
-            // 储存author对应的path_word
-            comicData.author.forEach(e => (this.author_path_word_dict[e.name] = e.path_word));
-            let tags = comicData.theme.map(e => e?.name).filter(name => name !== undefined && name !== null);
-            let updateTime = comicData.datetime_updated ? comicData.datetime_updated : "";
-            let description = comicData.brief;
-            let chapters = await getChapters(id, data.groups);
-            let status = comicData.status.display;
-
+            authorData.forEach(e => {
+                if (e.path_word) this.author_path_word_dict[e.name] = e.path_word;
+            });
+            let tags = Array.isArray(comicData.theme) ? comicData.theme.map(e => e?.name).filter(Boolean) : [];
+            let chapters = await this.getChapters(id, data.groups);
             return {
-                title: title,
-                cover: cover,
-                description: description,
+                title: comicData.name,
+                cover: comicData.cover,
+                description: comicData.brief || "",
                 tags: {
                     "作者": authors,
-                    "更新": [updateTime],
+                    "更新": [comicData.datetime_updated || ""],
                     "标签": tags,
-                    "状态": [status],
+                    "状态": comicData.status?.display ? [comicData.status.display] : [],
                 },
                 chapters: chapters,
-                isFavorite: results[1],
+                isFavorite: isFavorite,
                 subId: comicData.uuid
             }
         },
@@ -1303,11 +1367,14 @@ class CopyManga extends ComicSource {
             type: "callback",
             buttonText: "点击清除设备信息",
             callback: () => {
-                this.deleteData("_deviceinfo");
-                this.deleteData("_device");
-                this.deleteData("_pseudoid");
+                this.clearDeviceInfo();
                 this.refreshAppApi();
             }
+        },
+        auto_clear_device_info: {
+            title: "每次请求后自动清除设备信息",
+            type: "switch",
+            default: false,
         },
         sub_accounts: {
             title: "附属账号列表",
@@ -1386,24 +1453,45 @@ class CopyManga extends ComicSource {
     }
 
     async refreshSearchApi() {
-        let url = "https://www.copy20.com/search"
-        let res = await fetch(url)
-        let searchApi = ""
-        if (res.status === 200) {
-            let text = await res.text()
-            let match = text.match(/const countApi = "([^"]+)"/)
-            if (match && match[1]) {
-                CopyManga.searchApi = match[1]
+        try {
+            let url = "https://www.copy20.com/search"
+            let res = await Network.get(url, {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+            })
+            if (res.status === 200 && res.body) {
+                let match = res.body.match(/const countApi = "([^"]+)"/)
+                if (match && match[1]) {
+                    CopyManga.searchApi = match[1]
+                }
             }
+        } catch (_) {
+            // Keep default searchApi when web endpoint is unreachable.
         }
     }
 
     async refreshAppApi() {
         const url = "https://api.copy-manga.com/api/v3/system/network2?platform=3"
-        const res = await fetch(url, { headers: this.headers });
-        if (res.status === 200) {
-            let data = await res.json();
-            this.settings.base_url = data.results.api[0][0];
+        try {
+            let res = await this.networkGet(url, this.headers);
+            if (res.status === 200 && res.body) {
+                let data = JSON.parse(res.body);
+                let nextApi = data?.results?.api?.[0]?.[0];
+                if (typeof nextApi === "string") {
+                    nextApi = nextApi.trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+                    if (
+                        nextApi &&
+                        !/^t66y\.com$/i.test(nextApi) &&
+                        /^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$/.test(nextApi)
+                    ) {
+                        CopyManga.defaultApiUrl = nextApi;
+                        if (this.settings?.base_url && typeof this.settings.base_url === "object") {
+                            this.settings.base_url.default = nextApi;
+                        }
+                    }
+                }
+            }
+        } catch (_) {
+            // Keep defaultApiUrl when network2 discovery fails.
         }
     }
 }

@@ -116,7 +116,7 @@ class Goda extends ComicSource {
   // 源唯一标识
   key = "goda"
 
-  version = "1.2.1"
+  version = "1.2.2"
 
   minAppVersion = "1.4.0"
 
@@ -505,6 +505,18 @@ class Goda extends ComicSource {
         }
       }
       return { images };
+    },
+
+    onImageLoad: (url, comicId, epId) => {
+      return {
+        headers: this.headers
+      };
+    },
+
+    onThumbnailLoad: (url) => {
+      return {
+        headers: this.headers
+      };
     },
 
     // 是否启用标签翻译

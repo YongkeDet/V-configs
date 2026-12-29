@@ -1,7 +1,7 @@
 class ShonenJumpPlus extends ComicSource {
   name = "少年ジャンプ＋";
   key = "shonen_jump_plus";
-  version = "1.1.2";
+  version = "1.1.3";
   minAppVersion = "1.2.1";
   url =
     "https://raw.githubusercontent.com/YongkeDet/V-configs/main/sources/shonen_jump_plus.js";
@@ -185,23 +185,30 @@ class ShonenJumpPlus extends ComicSource {
         { chapters: {}, latestPublishAt: "" },
       );
 
-      const maxDate = latestPublishAt > seriesData.openAt
-        ? latestPublishAt
-        : seriesData.openAt;
-      const updateDate = new Date(new Date(maxDate) - 60 * 60 * 1000);
+      const maxDate = latestPublishAt && seriesData.openAt
+        ? (latestPublishAt > seriesData.openAt ? latestPublishAt : seriesData.openAt)
+        : (latestPublishAt || seriesData.openAt || "");
+      let updateDateStr = "";
+      if (maxDate) {
+        const parsed = new Date(new Date(maxDate).getTime() - 60 * 60 * 1000);
+        if (!Number.isNaN(parsed.getTime())) {
+          updateDateStr = parsed.toISOString().slice(0, 10);
+        }
+      }
       const authors = (seriesData.author?.name || "").split(/\s*\/\s*/).filter(
         Boolean,
       );
+      const tags = { "Author": authors };
+      if (updateDateStr) {
+        tags["Update"] = [updateDateStr];
+      }
 
       return new ComicDetails({
         title: seriesData.title || "",
         subtitle: authors.join(" / "),
         cover: this.replaceCoverUrl(seriesData.thumbnailUriTemplate),
         description: seriesData.description || "",
-        tags: {
-          "Author": authors,
-          "Update": [updateDate.toISOString().slice(0, 10)],
-        },
+        tags,
         url: `https://shonenjumpplus.com/app/episode/${seriesData.publisherId}`,
         chapters,
       });
@@ -420,7 +427,7 @@ const GraphQLQueries = {
     `query SeriesDetailEpisodeList($id: String!, $episodeOffset: Int, $episodeFirst: Int, $episodeSort: ReadableProductSorting) {
         series(databaseId: $id) {
             episodes: readableProducts(types: [EPISODE], first: $episodeFirst, offset: $episodeOffset, sort: $episodeSort) {
-                edges { node { databaseId title publishedAt } }
+                edges { node { databaseId title } }
             }
         }
     }`,

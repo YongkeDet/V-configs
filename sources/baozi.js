@@ -5,7 +5,7 @@ class Baozi extends ComicSource {
   // 唯一标识符
   key = "baozi";
 
-  version = "1.2.0";
+  version = "1.2.1";
 
   minAppVersion = "1.4.0";
 
@@ -15,14 +15,29 @@ class Baozi extends ComicSource {
   static BROWSER_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
-  // 2026-12-02 实测可用镜像优先排序（cn.bzmgcn.com / cn.baozimhcn.com 会 302 到 502 的 www.baozimh.com）
+  // 2026-12-29 实测直连返回 200 的 www 镜像优先排序（旧 cn.*/tw.* 子域已普遍超时或 302 至 403）
+  static WWW_MIRROR_DOMAINS = [
+    "baozimhcn.com",
+    "twmanga.com",
+    "czmanga.com",
+  ];
+
+  // 完整镜像域名列表（供设置项与容灾兜底使用）
   static MIRROR_DOMAINS = [
+    "baozimhcn.com",
+    "twmanga.com",
+    "czmanga.com",
     "webmota.com",
     "kukuc.co",
-    "twmanga.com",
     "dinnerku.com",
     "bzmgcn.com",
-    "baozimhcn.com",
+  ];
+
+  // 已知当前长期超时失效的旧默认域名，自动迁移到最新可用镜像
+  static STALE_DEFAULT_DOMAINS = [
+    "webmota.com",
+    "kukuc.co",
+    "dinnerku.com",
   ];
 
   // 已知失效或证书异常的旧图片 CDN，自动忽略回退默认
@@ -49,14 +64,15 @@ class Baozi extends ComicSource {
       title: "主域名",
       type: "select",
       options: [
-        { value: "webmota.com" },
-        { value: "kukuc.co" },
-        { value: "twmanga.com" },
-        { value: "dinnerku.com" },
-        { value: "bzmgcn.com" },
-        { value: "baozimhcn.com" },
+        { value: "baozimhcn.com", text: "baozimhcn.com (推荐简体)" },
+        { value: "twmanga.com", text: "twmanga.com (推荐繁体)" },
+        { value: "czmanga.com", text: "czmanga.com" },
+        { value: "webmota.com", text: "webmota.com" },
+        { value: "kukuc.co", text: "kukuc.co" },
+        { value: "dinnerku.com", text: "dinnerku.com" },
+        { value: "bzmgcn.com", text: "bzmgcn.com" },
       ],
-      default: "webmota.com",
+      default: "baozimhcn.com",
     },
     cdn_domains: {
       title: "图片资源站域名",
@@ -102,17 +118,28 @@ class Baozi extends ComicSource {
       domain = String(this.loadSetting("domains") || "").trim();
     } catch (_) {}
     domain = domain.replace(/^https?:\/\//i, "").replace(/\/.*$/, "").toLowerCase();
-    return domain || this.settings.domains.default;
+    domain = domain.replace(/^(?:www|cn|tw)\./i, "");
+    if (!domain || Baozi.STALE_DEFAULT_DOMAINS.includes(domain)) {
+      return this.lang === "tw" ? "twmanga.com" : "baozimhcn.com";
+    }
+    return domain;
+  }
+
+  preferredOriginFor(domain, lang) {
+    if (Baozi.WWW_MIRROR_DOMAINS.includes(domain)) {
+      return `https://www.${domain}`;
+    }
+    return `https://${lang}.${domain}`;
   }
 
   get baseUrl() {
     const langDomain = `${this.lang}.${this.selectedDomain}`;
     if (Baozi.lastLangDomain !== null && Baozi.lastLangDomain !== langDomain) {
       Baozi.activeOrigin = null;
-      Baozi.originFailScores[`https://${langDomain}`] = 0;
+      Baozi.originFailScores[this.preferredOriginFor(this.selectedDomain, this.lang)] = 0;
     }
     Baozi.lastLangDomain = langDomain;
-    return Baozi.activeOrigin || `https://${langDomain}`;
+    return Baozi.activeOrigin || this.preferredOriginFor(this.selectedDomain, this.lang);
   }
 
   get activeCookieDomain() {
@@ -125,7 +152,7 @@ class Baozi extends ComicSource {
     const lang = this.lang;
     const otherLang = lang === "cn" ? "tw" : "cn";
     const selected = this.selectedDomain;
-    const preferred = `https://${lang}.${selected}`;
+    const preferred = this.preferredOriginFor(selected, lang);
 
     // 检测用户是否手动切换了简繁或主域名
     const langDomain = `${lang}.${selected}`;
@@ -142,6 +169,11 @@ class Baozi extends ComicSource {
 
     if (Baozi.activeOrigin) add(Baozi.activeOrigin);
     add(preferred);
+    // 优先使用实测直连 200 的 www 镜像，按简繁语言排序
+    const wwwMirrors = lang === "tw"
+      ? ["twmanga.com", "baozimhcn.com", "czmanga.com"]
+      : ["baozimhcn.com", "twmanga.com", "czmanga.com"];
+    for (const d of wwwMirrors) add(`https://www.${d}`);
     for (const d of Baozi.MIRROR_DOMAINS) add(`https://${lang}.${d}`);
     for (const d of Baozi.MIRROR_DOMAINS) add(`https://${otherLang}.${d}`);
 

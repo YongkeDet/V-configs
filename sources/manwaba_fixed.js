@@ -1,5 +1,5 @@
 /**
- * 漫蛙：图片解密、分类与搜索优化版（2026-12-29）
+ * 漫蛙：图片解密、分类与搜索优化版（2026-12-31）
  * 基于 venera-app/venera-configs 的 manwaba.js 1.0.3。
  * 图片加密格式参考 AXmishell 在 PR #314 的提交：
  * https://github.com/venera-app/venera-configs/pull/314
@@ -16,9 +16,12 @@
  *        修复章节接口 image_source 参数与多页章节拉取，统一重写失效图床并新增线路/图床设置。
  * 1.0.9：名称简化为“漫蛙”。
  * 1.0.10：修复 get settings() 内调用 loadSetting 引发的递归卡死 Bug；
- *         移除失效图床 tu.mhttu.cc（HTTP 525）并自动迁移旧配置，默认切换至 mwtusi.cc 并新增 onLoadFailed 多图床自动容灾；
+ *         移除失效图床 tu.mhttu.cc（HTTP 525）并自动迁移旧配置，新增 onLoadFailed 多图床自动容灾；
  *         更新当前直连 200 API 线路（优先解析 manwami.cc），支持 GET 301/302 跟随；
  *         补全「后宫」分类路由、按真实 total 计算分类页数，并补充章节图片分页补全逻辑。
+ * 1.0.11：修复搜索漫画后封面/章节图大量 404 问题——mwtusi.cc 仅缓存少量热门图导致大多数搜索图 404，
+ *         将其加入剔除列表并自动迁移旧配置，默认切换至全量覆盖图床 tu.mwzu.cc（并保留直连线路1/2/3容灾），
+ *         同步置顶最新直连 200 线路 www.mwli.cc。
  */
 class ManWaBa extends ComicSource {
   // Note: The fields which are marked as [Optional] should be removed if not used
@@ -29,7 +32,7 @@ class ManWaBa extends ComicSource {
   // unique id of the source
   key = "manwaba_imagefix";
 
-  version = "1.0.10";
+  version = "1.0.11";
 
   minAppVersion = "1.4.0";
 
@@ -43,9 +46,9 @@ class ManWaBa extends ComicSource {
   static PERMANENT_PAGE = "https://mwmw.cc/";
   static LOST_PAGE = "https://manwami.cc/";
 
-  // 2026-12-29 实测直连返回 200 的可用线路。
+  // 2026-12-31 实测直连返回 200 的可用线路。
   static FALLBACK_DOMAINS = [
-    "www.manwacx.cc",
+    "www.mwli.cc",
     "www.mwde.cc",
     "www.manwadx.cc",
     "www.mwpi.cc",
@@ -71,20 +74,22 @@ class ManWaBa extends ComicSource {
     "mwmwff.cc",
     "manwarr.cc",
     "manwauu.cc",
+    "www.manwacx.cc",
+    "manwacx.cc",
   ];
 
-  // 2026-12-29 实测稳定返回 200 且解密正常的图床线路。
+  // 2026-12-31 实测全量覆盖（含搜索/冷门/老旧漫画）且解密正常的图床线路。
   static FALLBACK_IMAGE_HOSTS = [
-    { name: "默认图床", url: "https://mwtusi.cc" },
-    { name: "备用图床", url: "https://tu.mwzu.cc" },
+    { name: "默认图床", url: "https://tu.mwzu.cc" },
     { name: "直连线路1", url: "https://52.128.238.250:5367" },
     { name: "直连线路2", url: "https://38.147.106.154:8088" },
+    { name: "直连线路3", url: "https://38.246.114.12:8067" },
   ];
 
-  // 已知失效（525 SSL 错误或长期超时）的旧图床，自动过滤/迁移。
+  // 已知失效（525 SSL 错误）或仅缓存极少数热门图（大量 404）的图床，自动过滤/迁移。
   static DEAD_IMAGE_HOSTS = [
     "https://tu.mhttu.cc",
-    "https://38.246.114.12:8067",
+    "https://mwtusi.cc",
   ];
 
   static discoveredDomains = null;
@@ -558,8 +563,8 @@ class ManWaBa extends ComicSource {
     } else if (requestUrl.startsWith("/")) {
       requestUrl = `${targetHost}${requestUrl}`;
     }
-    // 漫蛙 API 封面与部分章节可能返回超时/502/525 的节点，
-    // 统一将 /en_images/ 路径重写为当前选定的稳定图床（默认 https://mwtusi.cc）。
+    // 漫蛙 API 封面与部分章节可能返回超时/502/525/404 节点，
+    // 统一将 /en_images/ 路径重写为当前选定的全量覆盖稳定图床（默认 https://tu.mwzu.cc）。
     const enImgMatch = /^https?:\/\/[^/?#]+(\/en_images\/.*)$/i.exec(requestUrl);
     if (enImgMatch) {
       return `${targetHost}${enImgMatch[1]}`;
@@ -593,7 +598,7 @@ class ManWaBa extends ComicSource {
     return list;
   }
 
-  imageLoadingConfig(url, candidateIndex = 0, precomputedCandidates = null) {
+  imageLoadingConfig(url, candidateIndex = 0, precomputedCandidates = null, allowFailover = true) {
     const candidates = precomputedCandidates || this.buildImageCandidates(url);
     const requestUrl = candidates[candidateIndex] || this.rewriteImageUrl(url);
     const config = {
@@ -605,9 +610,9 @@ class ManWaBa extends ComicSource {
       // 保持同步，兼容 Venera 的正文及封面图片回调。
       onResponse: (buffer) => this.decodeImageResponse(buffer),
     };
-    if (candidateIndex + 1 < candidates.length) {
+    if (allowFailover && candidateIndex + 1 < candidates.length) {
       config.onLoadFailed = () =>
-        this.imageLoadingConfig(url, candidateIndex + 1, candidates);
+        this.imageLoadingConfig(url, candidateIndex + 1, candidates, true);
     }
     return config;
   }
@@ -1307,7 +1312,7 @@ class ManWaBa extends ComicSource {
         images,
       };
     },
-    onImageLoad: (url, comicId, epId) => this.imageLoadingConfig(url),
-    onThumbnailLoad: (url) => this.imageLoadingConfig(url),
+    onImageLoad: (url, comicId, epId) => this.imageLoadingConfig(url, 0, null, true),
+    onThumbnailLoad: (url) => this.imageLoadingConfig(url, 0, null, false),
   };
 }
